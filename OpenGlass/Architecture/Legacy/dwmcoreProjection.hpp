@@ -540,53 +540,11 @@ namespace OpenGlass::dwmcore
 		}
 	};
 	struct IBitmapResource;
-	struct IDeviceTexture
-	{
-		inline ID3D11Texture2D* GetTexture2D() const
-		{
-			return std::invoke(IDeviceTexture_GetTexture2D.read(HookHelper::get_vftable_from(this)), this);
-		}
-		inline ID3D11ShaderResourceView* GetShaderResourceView() const
-		{
-			return std::invoke(
-				IDeviceTexture_GetShaderResourceView.read(HookHelper::get_vftable_from(this)), this);
-		}
-	};
-	struct CD3DSurface
-	{
-		inline ID3D11Texture2D* GetTexture2D() const
-		{
-			return CD3DSurface_GetTexture2D.read(this);
-		}
-		inline ID3D11ShaderResourceView* GetShaderResourceView() const
-		{
-			return CD3DSurface_GetShaderResourceView.read(this);
-		}
-		inline ID3D11RenderTargetView* GetRenderTargetView() const
-		{
-			return CD3DSurface_GetRenderTargetView.read(this);
-		}
-	};
 	struct IRenderTarget
 	{
-		inline CD3DSurface* GetTargetSurfaceNoRef() const
-		{
-			return std::invoke(IRenderTarget_GetTargetSurfaceNoRef.read(HookHelper::get_vftable_from(this)), this);
-		}
 		inline float GetSDRBoost() const
 		{
 			return std::invoke(IRenderTarget_GetSDRBoost.read(HookHelper::get_vftable_from(this)), this);
-		}
-	};
-	struct IDeviceTarget
-	{
-		inline ID3D11RenderTargetView* GetRenderTargetView() const
-		{
-			return std::invoke(IDeviceTarget_GetRenderTargetView.read(HookHelper::get_vftable_from(this)), this);
-		}
-		inline IDeviceTexture* GetDeviceTexture() const
-		{
-			return IDeviceTarget_GetDeviceTexture.mutable_address(this);
 		}
 	};
 	struct CComposeTop;
@@ -601,6 +559,10 @@ namespace OpenGlass::dwmcore
 	struct CCompositionSurfaceInfo;
 	struct ISwapChainRealization;
 	struct CCornerRects;
+#if defined(_M_ARM64)
+	// ARM64 26100.1 inlines the fill; 22621.7517 and x64 use the native function.
+	HRESULT Fallback_CDrawingContext_FillShapeWithBrush(CDrawingContext* This, const CShape* shape, const ID2D1Brush* brush);
+#endif
 	struct CDrawingContext
 	{
 		// since windows 10 2004

@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 NS = {"m": "http://schemas.microsoft.com/developer/msbuild/2003"}
-FILE_ITEMS = {"ClCompile", "ClInclude", "None", "Image", "ResourceCompile", "FxCompile", "MASM", "Manifest", "CustomBuild", "Natvis", "Content", "Midl", "Xsd"}
+FILE_ITEMS = {"ClCompile", "ClInclude", "None", "Image", "ResourceCompile", "FxCompile", "MASM", "MARMASM", "Manifest", "CustomBuild", "Natvis", "Content", "Midl", "Xsd"}
 
 
 def local_path(owner: Path, value: str) -> Path:
@@ -53,7 +53,7 @@ class ProjectFilterTests(unittest.TestCase):
 					actual.append((kind, local_path(project, item.attrib["Include"])))
 					category = item.findtext("m:Filter", namespaces=NS)
 					self.assertIn(category, declared)
-					if kind in {"ClCompile", "MASM", "FxCompile"}:
+					if kind in {"ClCompile", "MASM", "MARMASM", "FxCompile"}:
 						self.assertEqual(category, "Source Files")
 					if kind == "ClInclude":
 						self.assertEqual(category, "Header Files")

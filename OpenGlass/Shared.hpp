@@ -6,6 +6,10 @@
 
 namespace OpenGlass::Shared
 {
+	// TEMPORARY DIAGNOSTIC: stamped into every log file by GlassEngine::Startup so a log can be
+	// attributed to one exact binary. Bump this for every build that gets handed to a tester.
+#define OPENGLASS_DIAG_TAG "native-caption-backdrop"
+
 	inline bool g_energySaverActive{ false };
 	inline bool g_transparencyEnabled{ true };
 
@@ -127,5 +131,75 @@ namespace OpenGlass::Shared
 		}
 
 		return false;
+	}
+
+	// TEMPORARY DIAGNOSTIC: append one timestamped line to the shared diagnostic log, which the
+	// investigation build reads instead of guessing at window state. Delete this block and every
+	// DiagLog call once the investigation closes.
+	//
+	// The log lives in the symbol cache because the installer grants the Window Manager group
+	// write access there; %ProgramData%\OpenGlass itself is read-only for that group, so a log
+	// written next to it silently failed to open.
+	inline void DiagLog(PCSTR format, ...) noexcept
+	{
+		char body[1024]{};
+		va_list arguments;
+		va_start(arguments, format);
+		const auto bodyLength = _vsnprintf_s(body, sizeof(body) - 1, _TRUNCATE, format, arguments);
+		va_end(arguments);
+		if (bodyLength <= 0)
+		{
+			return;
+		}
+
+		SYSTEMTIME now{};
+		GetLocalTime(&now);
+		char line[1200]{};
+		const auto length = _snprintf_s(
+			line,
+			sizeof(line) - 1,
+			_TRUNCATE,
+			"%02u:%02u:%02u.%03u pid=%lu %s\n",
+			static_cast<unsigned>(now.wHour),
+			static_cast<unsigned>(now.wMinute),
+			static_cast<unsigned>(now.wSecond),
+			static_cast<unsigned>(now.wMilliseconds),
+			static_cast<unsigned long>(GetCurrentProcessId()),
+			body
+		);
+		if (length <= 0)
+		{
+			return;
+		}
+
+		const HANDLE file = CreateFileW(
+			L"C:\\ProgramData\\OpenGlass\\symbols\\OpenGlass-diag.log",
+			FILE_APPEND_DATA,
+			FILE_SHARE_READ | FILE_SHARE_WRITE,
+			nullptr,
+			OPEN_ALWAYS,
+			FILE_ATTRIBUTE_NORMAL,
+			nullptr
+		);
+		if (file == INVALID_HANDLE_VALUE)
+		{
+			return;
+		}
+		DWORD written{};
+		WriteFile(file, line, static_cast<DWORD>(length), &written, nullptr);
+		CloseHandle(file);
+	}
+
+	// TEMPORARY DIAGNOSTIC: gate a repeating log line to one per interval, so frame-rate call
+	// sites can log without flooding the file. The caller owns the stamp.
+	inline bool DiagShouldLog(LONG& stamp, DWORD interval = 1000) noexcept
+	{
+		const auto now = static_cast<LONG>(GetTickCount());
+		const auto previous = stamp;
+		if (static_cast<DWORD>(now - previous) < interval)
+		{
+			return false;
+		}
+		return InterlockedCompareExchange(&stamp, now, previous) == previous;
 	}
 }

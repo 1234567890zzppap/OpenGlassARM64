@@ -106,11 +106,28 @@
               "max_exclusive": null
             }
           ]
+        },
+        {
+          "platform": "arm64",
+          "type": "BYTE*",
+          "ranges": [
+            {
+              "symbol_names": [
+                "private: static bool __cdecl CTopLevelWindow::IsShadowNCAreaPart(unsigned int)"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 0
+              },
+              "max_exclusive": null
+            }
+          ]
         }
       ],
       "requirement": "required",
       "kind": "raw",
-      "usage": "code_address"
+      "usage": "code_address",
+      "notes": "24H2 anchor on both platforms. The 26100 ARM64 uDWM keeps this predicate as an out-of-line function (RVA 0x30A90 at 26100.1) that UpdateWindowVisuals calls once, exactly as x64 does, so the forced-value patch is applied to the call site on both platforms instead of to an inlined comparison. Below 24H2 ARM64 inlines the range test into UpdateWindowVisuals and this anchor stays inactive there."
     },
     {
       "name": "Symbol_CProjectionBorderVisual_UpdateRectFromWindow",

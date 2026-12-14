@@ -169,10 +169,222 @@
               "max_exclusive": null
             }
           ]
+        },
+        {
+          "platform": "arm64",
+          "target": "&CDrawingContext::FillShapeWithBrush",
+          "fallback": "&Fallback_CDrawingContext_FillShapeWithBrush",
+          "ranges": [
+            {
+              "symbol_names": [
+                "public: long __cdecl CDrawingContext::FillShapeWithBrush(class CShape const & __ptr64,struct ID2D1Brush * __ptr64) __ptr64"
+              ],
+              "min_inclusive": null,
+              "max_exclusive": { "build": 26100 }
+            }
+          ]
         }
       ],
       "requirement": "required",
       "kind": "projected_function"
+    },
+    {
+      "name": "Symbol_CDrawingContext_FillShapeWithBrush_26100_ARM64",
+      "id": "CDrawingContext::FillShapeWithBrush",
+      "bindings": [
+        {
+          "platform": "arm64",
+          "target": "&CDrawingContext::FillShapeWithBrush",
+          "fallback": "&Fallback_CDrawingContext_FillShapeWithBrush",
+          "ranges": [
+            {
+              "symbol_names": [
+                "public: long __cdecl CDrawingContext::FillShapeWithBrush(class CShape const & __ptr64,struct ID2D1Brush * __ptr64) __ptr64"
+              ],
+              "min_inclusive": { "build": 26100 },
+              "max_exclusive": null
+            }
+          ]
+        }
+      ],
+      "requirement": "optional",
+      "kind": "projected_function",
+      "notes": "ARM64 22621.7517 has a native body at RVA 0x6BA60. ARM64 26100.1 inlines the fill, so the fallback uses required native primitives when the exact name is absent. The AMD64 body at RVA 0x12B2C0 decomposes into four steps. (1) geometry: a shape virtual returns the ID2D1Geometry for the shape; ARM64 exposes the same conversion as CShape::GetD2DGeometry(CMILMatrix const*, ID2D1Geometry**), which CShapeDrawingContext::Render also uses (ARM64 RVA 0x1529D0, x64 RVA 0xBAED0). (2) a conditional clip scope: it runs only while the clip stack is engaged - CDrawingContext+0x2F0 (end) differs from +0x2E8 (begin) and the 0xC0-byte entry below the end carries a nonzero object at +0x20 - then tests DoesCpuClipFullyContainRect against the shape bounds and CMatrixStack::GetTopByReference(CDrawingContext+0x120), and on success calls PushClippingScope(this, null, true, true, world matrix, zeroed rect) and then PushGpuClipRectInternal(this, null, that same zeroed rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, true) - the exact six and five arguments the AMD64 call sites pass, including the trailing rect pointer, which is not null. The clip-stack offsets and the 0xC0 entry stride are identical on both platforms and verified on 26100.1 ARM64 in CDrawingContext::PopClippingScope (RVA 0x60090); +0x120 is verified in CTryIgnoreCpuClippingScope::Enter (RVA 0x5A9B0), which runs the same containment test. (3) the fill itself: CD2DContext::FlushDrawList, EnsureBeginDraw, SetTransform from the drawing-context world matrix, the antialias and blend state tracked on the CD2DContext, and the ID2D1DeviceContext::FillGeometry dispatch on vtable slot 0xB8 - exactly the body CD2DContext::FillShape already implements out of line on both platforms (ARM64 RVA 0x144780, x64 RVA 0x127AD0). (4) the clip scope is popped and the geometry released. The remaining fields are verified on 26100.1 ARM64 as well: CDrawingContext::FlushD2D (RVA 0x197300) loads the CD2DContext pointer from +0x28 and passes +0x18 as the ID2DContextOwner, which is the same pair the AMD64 body uses for SetTransform, and CDrawingContext::StrokeShapeWithBrush (RVA 0x687E0) derives the two D2D state arguments from +0xF4 and +0xF8 exactly as the AMD64 body does - antialias is (CDrawingContext+0xF4 != 0) and the primitive blend is D2DPrimitiveBlendFromMilCompositingMode(CDrawingContext+0xF8) - then calls the CD2DContext at ([+0x28] + 0x10). A faithful ARM64 replacement therefore reproduces steps 1, 2 and 4 and delegates step 3 to CD2DContext::FillShape; the shape geometry and bounds virtuals, the argument lists above and the blend mapper, whose ARM64 body switches 0/1/4 to 0/1/2 exactly like the AMD64 body inlines, are all verified. The AMD64 MilInstrumentationCheckHR_MaybeFailFast bookkeeping is not reproduced because it only reports DWM source positions; the returned HRESULTs and the teardown order are identical. The AMD64 body has no in-tree caller at 26100.1, so nothing else depends on it."
+    },
+    {
+      "name": "Symbol_CD2DContext_FillShape",
+      "id": "CD2DContext::FillShape",
+      "bindings": [
+        {
+          "platform": "arm64",
+          "type": "HRESULT (*)(void*, const ID2DContextOwner*, const ID2D1Geometry*, ID2D1Brush*, D2D1_ANTIALIAS_MODE, D2D1_PRIMITIVE_BLEND)",
+          "ranges": [
+            {
+              "symbol_names": [
+                "public: virtual long __cdecl CD2DContext::FillShape(class ID2DContextOwner const * __ptr64,struct ID2D1Geometry const * __ptr64,struct ID2D1Brush * __ptr64,enum D2D1_ANTIALIAS_MODE,enum D2D1_PRIMITIVE_BLEND) __ptr64"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 0
+              },
+              "max_exclusive": null
+            }
+          ]
+        }
+      ],
+      "requirement": "required",
+      "kind": "raw",
+      "notes": "The out-of-line body AMD64 CDrawingContext::FillShapeWithBrush inlines: FlushDrawList, EnsureBeginDraw, SetTransform from the passed ID2DContextOwner virtual, the primitive-blend and antialias state tracking, and the ID2D1DeviceContext::FillGeometry dispatch on vtable slot 0xB8. The first argument is the CD2DContext subobject that starts 16 bytes into the object CDrawingContext+0x28 points at; it is typed as void* because the ARM64 replacement passes that adjusted pointer, exactly as CDrawingContext::StrokeShapeWithBrush does."
+    },
+    {
+      "name": "Symbol_CDrawingContext_DoesCpuClipFullyContainRect",
+      "id": "CDrawingContext::DoesCpuClipFullyContainRect",
+      "bindings": [
+        {
+          "platform": "arm64",
+          "type": "bool (*)(const void*, const void*, const CMILMatrix&)",
+          "ranges": [
+            {
+              "symbol_names": [
+                "public: bool __cdecl CDrawingContext::DoesCpuClipFullyContainRect(class TMil3DRect<float,class TMilRect_<float,struct D2D_RECT_F,struct D3D_RECT_F,struct D2D_POINTANDSIZE_F,struct RectUniqueness::NotNeeded>,struct D3D_RECT_F,struct MilPointAndSizeF,struct RectUniqueness::NotNeeded> const & __ptr64,class CMILMatrix const & __ptr64)const __ptr64"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 0
+              },
+              "max_exclusive": null
+            }
+          ]
+        }
+      ],
+      "requirement": "required",
+      "kind": "raw",
+      "notes": "Clip gate of the AMD64 FillShapeWithBrush body. Its first aggregate argument is a TMil3DRect - the 16-byte D2D_RECT_F shape bounds followed by the two zeroed z components the AMD64 body builds - so the ARM64 replacement passes a 24-byte aggregate by reference rather than the bare rect."
+    },
+    {
+      "name": "Symbol_CDrawingContext_PushClippingScope",
+      "id": "CDrawingContext::PushClippingScope",
+      "bindings": [
+        {
+          "platform": "arm64",
+          "type": "HRESULT (*)(void*, const void*, bool, bool, const CMILMatrix*, void*)",
+          "ranges": [
+            {
+              "symbol_names": [
+                "private: long __cdecl CDrawingContext::PushClippingScope(class CVisual const * __ptr64,bool,bool,class CMILMatrix const * __ptr64,class TMilRect_<float,struct D2D_RECT_F,struct D3D_RECT_F,struct D2D_POINTANDSIZE_F,struct RectUniqueness::NotNeeded> * __ptr64) __ptr64"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 0
+              },
+              "max_exclusive": null
+            }
+          ]
+        }
+      ],
+      "requirement": "required",
+      "kind": "raw",
+      "notes": "Called with a null visual, both booleans true and the current world matrix, matching the AMD64 body's PushClippingScope(this, 0, 1). CTryIgnoreCpuClippingScope::Enter at RVA 0x5A9B0 uses the same five-argument call on ARM64."
+    },
+    {
+      "name": "Symbol_CDrawingContext_PushGpuClipRectInternal",
+      "id": "CDrawingContext::PushGpuClipRectInternal",
+      "bindings": [
+        {
+          "platform": "arm64",
+          "type": "HRESULT (*)(void*, const void*, const void*, D2D1_ANTIALIAS_MODE, bool)",
+          "ranges": [
+            {
+              "symbol_names": [
+                "private: long __cdecl CDrawingContext::PushGpuClipRectInternal(class CVisual const * __ptr64,class TMilRect_<float,struct D2D_RECT_F,struct D3D_RECT_F,struct D2D_POINTANDSIZE_F,struct RectUniqueness::NotNeeded> const & __ptr64,enum D2D1_ANTIALIAS_MODE,bool) __ptr64"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 0
+              },
+              "max_exclusive": null
+            }
+          ]
+        }
+      ],
+      "requirement": "required",
+      "kind": "raw",
+      "notes": "Second half of the AMD64 clip-scope push: a null visual, an all-zero rect aggregate and D2D1_ANTIALIAS_MODE_PER_PRIMITIVE (0) with the trailing bool set. The ARM64 26100.1 inlined path also uses mode 0; mode 1 rounds the rectangle at RVA 0x659BC."
+    },
+    {
+      "name": "Symbol_CDrawingContext_PopClippingScope",
+      "id": "CDrawingContext::PopClippingScope",
+      "bindings": [
+        {
+          "platform": "arm64",
+          "type": "void (*)(void*, bool)",
+          "ranges": [
+            {
+              "symbol_names": [
+                "private: void __cdecl CDrawingContext::PopClippingScope(bool) __ptr64"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 0
+              },
+              "max_exclusive": null
+            }
+          ]
+        }
+      ],
+      "requirement": "required",
+      "kind": "raw",
+      "notes": "Pops the scope the AMD64 body pushes before returning. Verified at 26100.1 ARM64 (RVA 0x60090) to walk the clip stack at CDrawingContext+0x2E8/+0x2F0 with a 0xC0-byte entry stride, which is the layout the ARM64 replacement reads when it decides whether the AMD64 body's conditional push applies."
+    },
+    {
+      "name": "Symbol_CBaseClipStack_Pop",
+      "id": "CBaseClipStack::Pop",
+      "bindings": [
+        {
+          "platform": "arm64",
+          "type": "void (*)(void*)",
+          "ranges": [
+            {
+              "symbol_names": [
+                "public: void __cdecl CBaseClipStack::Pop(void) __ptr64"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 0
+              },
+              "max_exclusive": null
+            }
+          ]
+        }
+      ],
+      "requirement": "required",
+      "kind": "raw",
+      "notes": "First step of the AMD64 teardown after the fill, called on CDrawingContext+0xC28."
+    },
+    {
+      "name": "Symbol_D2DPrimitiveBlendFromMilCompositingMode",
+      "id": "D2DPrimitiveBlendFromMilCompositingMode",
+      "bindings": [
+        {
+          "platform": "arm64",
+          "type": "D2D1_PRIMITIVE_BLEND (*)(UINT)",
+          "ranges": [
+            {
+              "symbol_names": [
+                "enum D2D1_PRIMITIVE_BLEND __cdecl D2DPrimitiveBlendFromMilCompositingMode(enum MilCompositingMode::Enum)"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 0
+              },
+              "max_exclusive": null
+            }
+          ]
+        }
+      ],
+      "requirement": "required",
+      "kind": "raw",
+      "notes": "The mapping the AMD64 body inlines as {0->0, 1->1, 4->2} over CDrawingContext+0xF8. ARM64 keeps it out of line: CDrawingContext::StrokeShapeWithBrush (RVA 0x687E0) loads +0xF8, calls this mapper and passes the result as the primitive blend of CD2DContext::DrawShape, and derives the antialias argument from +0xF4 with a compare-and-set."
     },
     {
       "name": "Symbol_CDrawingContext_FlushD2D",

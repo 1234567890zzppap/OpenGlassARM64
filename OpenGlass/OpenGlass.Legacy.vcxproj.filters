@@ -115,6 +115,12 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <MARMASM Include="Architecture\Legacy\GlassFrameDemodernizer.Shims.arm64.asm">
+      <Filter>Source Files</Filter>
+    </MARMASM>
+    <MARMASM Include="Architecture\Legacy\GlassIntegrity.Shims.arm64.asm">
+      <Filter>Source Files</Filter>
+    </MARMASM>
     <MASM Include="Architecture\Legacy\GlassFrameDemodernizer.Shims.asm">
       <Filter>Source Files</Filter>
     </MASM>
@@ -133,9 +139,6 @@
       <Filter>Projection Schemas</Filter>
     </None>
     <None Include="ProjectionSchemas\legacy\dwmcore\layouts\CD3DDevice.json">
-      <Filter>Projection Schemas</Filter>
-    </None>
-    <None Include="ProjectionSchemas\legacy\dwmcore\layouts\CD3DSurface.json">
       <Filter>Projection Schemas</Filter>
     </None>
     <None Include="ProjectionSchemas\legacy\dwmcore\layouts\CDirtyRegion.json">
@@ -166,12 +169,6 @@
       <Filter>Projection Schemas</Filter>
     </None>
     <None Include="ProjectionSchemas\legacy\dwmcore\layouts\ID2DContextOwner.json">
-      <Filter>Projection Schemas</Filter>
-    </None>
-    <None Include="ProjectionSchemas\legacy\dwmcore\layouts\IDeviceTarget.json">
-      <Filter>Projection Schemas</Filter>
-    </None>
-    <None Include="ProjectionSchemas\legacy\dwmcore\layouts\IDeviceTexture.json">
       <Filter>Projection Schemas</Filter>
     </None>
     <None Include="ProjectionSchemas\legacy\dwmcore\layouts\IDrawingContext.json">
@@ -371,6 +368,15 @@
     <ClCompile Include="D3DGlassRealizer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="BackdropCopy.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="GlassEffectBatch.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="GlassRenderTarget.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="GlassRealizer.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -422,6 +428,9 @@
     <ClInclude Include="BlurEffect.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="BackdropCopy.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="Buffer2D.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -465,6 +474,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="GlassFrameHandler.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="GlassEffectBatch.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="GlassRenderTarget.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="GlassRealizer.hpp">

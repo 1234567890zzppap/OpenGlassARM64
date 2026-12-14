@@ -15,7 +15,43 @@ namespace OpenGlass::GlassFrameEnhancer
 	HRESULT CloneButton(uDWM::CButton* source, uDWM::CButton** clonedVisual, UINT cloneOption);
 	
 	Projection::Detour<uDWM::Symbol_CTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_Pre_19041, &MyCTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_Before_W10_2004> g_CTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_Before_W10_2004_Org{};
+#if defined(_M_ARM64)
+	// ARM64 uDWM 22621.7517: the leaf at RVA 0x36B0 branches from +0x1C
+	// and +0x30 back to its true result at +8. That instruction is inside
+	// the displaced entry. Returning there via the trampoline loops between
+	// +8 and +0x10 on the LPC thread (e.g. part 18, CloneOptions 2).
+	// Use the native predicate for both normal delegation and closed rundown.
+	struct AtlasCloneDispatch
+	{
+		static constexpr auto InvokeReplacement = &MyCTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_At_Least_W10_2004;
+		using Function = decltype(&MyCTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_At_Least_W10_2004);
+
+		static bool ShouldCloneAtlasImage22621_7517(uDWM::CTopLevelAtlasedRectsVisual*, const uDWM::CAtlasedImage* image, UINT options)
+		{
+			if (!(options & 2u))
+			{
+				return true;
+			}
+			const auto part = image->GetPartId();
+			return (part - 9u <= 8u) || (!(options & 1u) && part - 18u <= 3u);
+		}
+
+		static Function EntryOriginal() noexcept
+		{
+			if (uDWM::g_versionInfo.build == 22621 && uDWM::g_versionInfo.revision == 7517)
+			{
+				return &ShouldCloneAtlasImage22621_7517;
+			}
+			return Projection::DetourSymbolState<uDWM::Symbol_CTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_19041>::s_entryOriginal;
+		}
+	};
+	Projection::CustomDispatchDetour<
+		uDWM::Symbol_CTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_19041,
+		&Projection::DetourDispatchThunk<AtlasCloneDispatch, AtlasCloneDispatch::Function>::Invoke
+	> g_CTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_At_Least_W10_2004_Org{};
+#else
 	Projection::Detour<uDWM::Symbol_CTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_19041, &MyCTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_At_Least_W10_2004> g_CTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_At_Least_W10_2004_Org{};
+#endif
 	Projection::Detour<uDWM::Symbol_CTopLevelWindow_CloneVisualTreeForLivePreview_Win10, &MyCTopLevelWindow_CloneVisualTreeForLivePreview_Win10> g_CTopLevelWindow_CloneVisualTreeForLivePreview_Win10_Org{};
 	Projection::Detour<uDWM::Symbol_CTopLevelWindow_CloneVisualTreeForLivePreview_Win11, &MyCTopLevelWindow_CloneVisualTreeForLivePreview_Win11> g_CTopLevelWindow_CloneVisualTreeForLivePreview_Win11_Org{};
 	decltype(&MyCButton_CloneVisualTree) g_CButton_CloneVisualTree_Org{ nullptr };
@@ -94,7 +130,11 @@ bool GlassFrameEnhancer::MyCTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_At_
 		return true;
 	}
 
+#if defined(_M_ARM64)
+	return AtlasCloneDispatch::EntryOriginal()(This, atlasedImage, cloneOptions);
+#else
 	return g_CTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_At_Least_W10_2004_Org(This, atlasedImage, cloneOptions);
+#endif
 }
 
 HRESULT GlassFrameEnhancer::MyCTopLevelWindow_CloneVisualTreeForLivePreview_Win10(uDWM::CTopLevelWindow* This,

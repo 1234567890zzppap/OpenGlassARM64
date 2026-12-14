@@ -127,7 +127,11 @@ namespace OpenGlass::GlassInfra
 namespace OpenGlass::uDWM
 {
 #if defined(_M_ARM64)
-	PRLIST_ENTRY CWindowList::GetWindowListForDesktop(ULONG_PTR desktopID)
+	// ARM64 uDWM keeps CWindowList::GetWindowListForDesktop only as inlined copies before
+	// 24H2, so the projection leaves the Symbol unresolved there and publishes this
+	// desktop-map reconstruction instead. From 24H2 on the native function exists and the
+	// projection resolves it, which keeps ARM64 on the same lookup path as x64.
+	PRLIST_ENTRY Fallback_CWindowList_GetWindowListForDesktop(CWindowList* windowList, ULONG_PTR desktopID)
 	{
 		if (g_versionInfo.build < os::build_w11_21h2) [[unlikely]]
 		{
@@ -137,7 +141,7 @@ namespace OpenGlass::uDWM
 		}
 		const auto findElement = Symbol_CWindowList_DesktopWindowListMap_FindElement.get();
 		const auto entry = findElement(
-			CWindowList_DesktopWindowListMap.address(this),
+			CWindowList_DesktopWindowListMap.address(windowList),
 			desktopID
 		);
 		return entry ? CWindowList_DESKTOP_WINDOWLIST_MAP_ENTRY_RList.address(entry) : nullptr;
@@ -172,14 +176,45 @@ HRESULT GlassInfra::MyResourceHelper_CreateGeometryFromHRGN(HRGN hrgn, uDWM::CRg
 
 HRESULT GlassInfra::MyCTopLevelWindow_UpdateNCAreaBackground(uDWM::CTopLevelWindow* This)
 {
+	// Capture the region for this call only. Both captures used to be file-scope globals, so a
+	// second window entering this function (or a nested call) released the very region the
+	// first one was still combining into; DWM then combined into a freed HRGN and died with
+	// STATUS_FATAL_MEMORY_EXHAUSTION from the GDI allocator. Save whatever the outer call had
+	// captured and put it back when this call returns.
+	auto previousRgn = std::move(g_combinedRgn);
+	const auto previousRedirect = g_redirectFirstCreateRectRgnCall;
+
 	g_redirectFirstCreateRectRgnCall = true;
 	g_combinedRgn.reset(CreateRectRgn(0, 0, 0, 0));
-	const auto combinedRgnScope = wil::scope_exit([]
+	const auto combinedRgnScope = wil::scope_exit([&]
 	{
 		g_redirectFirstCreateRectRgnCall = std::nullopt;
 		g_combinedRgn.reset();
+		g_combinedRgn = std::move(previousRgn);
+		g_redirectFirstCreateRectRgnCall = previousRedirect;
 	});
-	return g_CTopLevelWindow_UpdateNCAreaBackground_Org(This);
+	const auto diagResult = g_CTopLevelWindow_UpdateNCAreaBackground_Org(This);
+	// TEMPORARY DIAGNOSTIC: rate-limited frame-geometry sample, so the ARM64 24H2 glass and
+	// window-size defects can be read from data instead of inferred.
+	static LONG s_lastGeometryLogTick{};
+	if (Shared::DiagShouldLog(s_lastGeometryLogTick))
+	{
+		RECT box{};
+		if (g_combinedRgn)
+		{
+			GetRgnBox(g_combinedRgn.get(), &box);
+		}
+		Shared::DiagLog(
+			"region: UpdateNCABg win=%p hr=%08X empty=%d combined=(%ld,%ld,%ld,%ld) rounded=(%ld,%ld,%ld,%ld) diameter=%d",
+			This,
+			static_cast<unsigned>(diagResult),
+			IsRectEmpty(&box) ? 1 : 0,
+			static_cast<long>(box.left), static_cast<long>(box.top), static_cast<long>(box.right), static_cast<long>(box.bottom),
+			static_cast<long>(g_roundedBounds.left), static_cast<long>(g_roundedBounds.top), static_cast<long>(g_roundedBounds.right), static_cast<long>(g_roundedBounds.bottom),
+			g_diameter
+		);
+	}
+	return diagResult;
 }
 
 HRGN WINAPI GlassInfra::MyCreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h)
@@ -195,6 +230,11 @@ HRGN WINAPI GlassInfra::MyCreateRoundRectRgn(int x1, int y1, int x2, int y2, int
 	if (uDWM::g_versionInfo.build >= os::build_w11_24h2)
 	{
 		g_diameter = g_window && g_window->IsToolWindow() ? 0 : Shared::g_roundRectRadius * 2;
+#if defined(_M_ARM64)
+		// 26100 ARM64 UpdateNCAreaBackground requires a rectangular HRGN here.
+		// Keep the same bounds and diameter for MyExtCreateRegion's caption clip.
+		return g_CreateRectRgn_Org(x1, y1, x2, y2);
+#else
 		// windows 11 25h2 gdi bug mitigation
 		if (g_diameter)
 		{
@@ -204,12 +244,13 @@ HRGN WINAPI GlassInfra::MyCreateRoundRectRgn(int x1, int y1, int x2, int y2, int
 		{
 			return g_CreateRectRgn_Org(x1, y1, x2, y2);
 		}
+#endif
 	}
 	return g_CreateRoundRectRgn_Org(x1, y1, x2, y2, w, h);
 }
 HRGN WINAPI GlassInfra::MyCreateRectRgn(int x1, int y1, int x2, int y2)
 {
-	if (x1 == 0 && y1 == 0 && x2 == 0 && y2 == 0)
+	if (Shared::g_roundRectRadius == -1 || (x1 == 0 && y1 == 0 && x2 == 0 && y2 == 0))
 	{
 		return g_CreateRectRgn_Org(x1, y1, x2, y2);
 	}
@@ -233,6 +274,7 @@ HRGN WINAPI GlassInfra::MyCreateRectRgn(int x1, int y1, int x2, int y2)
 HRGN WINAPI GlassInfra::MyExtCreateRegion(const XFORM* lpx, DWORD nCount, const RGNDATA* lpData)
 {
 	const auto rectangles = reinterpret_cast<LPRECT>(const_cast<RGNDATA*>(lpData)->Buffer);
+	// A single caption rectangle can be asymmetric. Its left coordinate is not a right inset.
 	if (lpData->rdh.nCount == 4)
 	{
 		// impl for glass8 .layout propertie DontDeflateInactiveFrameGeometry
@@ -277,6 +319,19 @@ HRGN WINAPI GlassInfra::MyExtCreateRegion(const XFORM* lpx, DWORD nCount, const 
 			return captionRgn;
 		}
 		CombineRgn(captionRgn, captionRgn, roundedRgn.get(), RGN_AND);
+		// TEMPORARY DIAGNOSTIC: proves the substitution ran and records the capture it used,
+		// so "no glass at all" can be told apart from "glass with a wrong right edge".
+		static LONG s_lastExtCreateRegionLogTick{};
+		if (Shared::DiagShouldLog(s_lastExtCreateRegionLogTick, 250))
+		{
+			Shared::DiagLog(
+				"region: ExtCreateRegion rounded=(%ld,%ld,%ld,%ld) diameter=%d win=%p",
+				static_cast<long>(g_roundedBounds.left), static_cast<long>(g_roundedBounds.top),
+				static_cast<long>(g_roundedBounds.right), static_cast<long>(g_roundedBounds.bottom),
+				g_diameter,
+				g_window
+			);
+		}
 
 		return captionRgn;
 	}
@@ -378,6 +433,25 @@ void GlassInfra::Update(GlassEngine::UpdateType type)
 		Shared::g_opaqueBlendPriority = static_cast<Shared::OpaqueBlendPriority>(std::clamp(value, 0ul, 1ul));
 
 		Shared::g_useD3DRendering = static_cast<bool>(GlassEngine::GetDwordFromRegistry(L"UseDirect3DRendering", 0));
+		// TEMPORARY DIAGNOSTIC: one line per settings epoch. The user hive handles decide whether
+		// these values came from HKCU or from the machine key plus built-in defaults, so both the
+		// source and the resolved values are recorded together.
+		Shared::DiagLog(
+			"settings: userKey=%d personalizeKey=%d type=%u opaqueBlend=%d transparency=%d transparencyDisabled=%d blur=%.2f radius=%d color=%08X colorInactive=%08X forcedCalls=%08X energySaver=%d onBattery=%d",
+			GlassEngine::GetDwmKey() ? 1 : 0,
+			GlassEngine::GetPersonalizeKey() ? 1 : 0,
+			static_cast<unsigned>(Shared::g_type),
+			Shared::g_opaqueBlend ? 1 : 0,
+			Shared::g_transparencyEnabled ? 1 : 0,
+			Shared::IsTransparencyDisabled() ? 1 : 0,
+			static_cast<double>(Shared::g_blurAmount),
+			Shared::g_roundRectRadius,
+			Color::ToArgb(Shared::g_color),
+			Color::ToArgb(Shared::g_colorInactive),
+			GlassEngine::GetDwordFromRegistry(L"DemodernizerForcedCalls"),
+			Shared::g_energySaverActive ? 1 : 0,
+			Shared::g_disableOnBattery ? 1 : 0
+		);
 	}
 }
 
@@ -412,16 +486,6 @@ void GlassInfra::Startup()
 			g_drawGeometryCommandType = 444;
 			break;
 		}
-#if defined(_M_ARM64)
-		case os::build_w11_23h2:
-		{
-			// Verified on the 22631 ARM64 dwmcore binary: CRenderDataBuilder::DrawGeometry
-			// loads 444 (0x1BC) as the draw-geometry command type. x64 resolves 23H2 through
-			// the instruction scan below, which cannot match AArch64 code.
-			g_drawGeometryCommandType = 444;
-			break;
-		}
-#endif
 		// Microsoft has been changing things so frequently since 24H2 that
 		// the command types can be completely different under the same build number,
 		// they are absolutely insane
@@ -433,7 +497,40 @@ void GlassInfra::Startup()
 			break;
 		}
 	}
-#if !defined(_M_ARM64)
+#if defined(_M_ARM64)
+	if (!g_drawGeometryCommandType)
+	{
+		// Same read as the x64 scan below, in the same 32-instruction (128-byte) window, but
+		// decoded from the AArch64 form instead of a byte pattern: the command type is the
+		// low word of the STP that stores it at command+4, and its value comes from the
+		// preceding MOVZ into that register. Verified on the 22631 ARM64 image, which reads
+		// 444 at DrawGeometry+0x5C, and on 26100.1 ARM64, which reads 417 there.
+		const auto instructions = reinterpret_cast<const std::uint32_t*>(
+			static_cast<const BYTE*>(dwmcore::Symbol_CRenderDataBuilder_DrawGeometry.get())
+		);
+		constexpr std::uint32_t instructionCount = 32;
+		for (std::uint32_t index = 0; index < instructionCount && !g_drawGeometryCommandType; index++)
+		{
+			// stp wT,wT2,[xN,#4]
+			const auto store = instructions[index];
+			if ((store & 0x3FC00000u) != 0x29000000u || ((store >> 15) & 0x7Fu) != 1u)
+			{
+				continue;
+			}
+			const auto storedRegister = store & 0x1Fu;
+			for (std::uint32_t back = 1; back <= 4 && back <= index; back++)
+			{
+				// movz wT,#imm16
+				const auto load = instructions[index - back];
+				if ((load & 0x7F800000u) == 0x52800000u && (load & 0x1Fu) == storedRegister)
+				{
+					g_drawGeometryCommandType = (load >> 5) & 0xFFFFu;
+					break;
+				}
+			}
+		}
+	}
+#else
 	if (!g_drawGeometryCommandType)
 	{
 		auto CRenderDataBuilder_DrawGeometry_Instructions = static_cast<UCHAR*>(

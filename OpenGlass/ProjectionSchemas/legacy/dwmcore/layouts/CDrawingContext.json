@@ -244,6 +244,150 @@
         }
       ],
       "notes": "CDrawingContext::GetWorldTransform3x2 is slot 0 of ID2DContextOwner. Its this pointer is adjusted by 24 bytes; recover the complete-object offset from that subobject displacement and the matrix-stack data/count loads."
+    },
+    {
+      "name": "CDrawingContext_ClippingScopeBegin",
+      "id": "CDrawingContext.ClippingScopeBegin",
+      "kind": "field",
+      "type": "void*",
+      "cases": [
+        {
+          "platform": "arm64",
+          "ranges": [
+            {
+              "offset": 744,
+              "otherwise": true
+            }
+          ]
+        }
+      ],
+      "notes": "Start of the clipping-scope stack. Verified at 26100.1 ARM64 in CDrawingContext::PopClippingScope (RVA 0x60090), which loads this and the end pointer with a single pair load from CDrawingContext+0x2E8 and pops one 0xC0-byte entry. The AMD64 FillShapeWithBrush body compares the same two fields, so an ARM64 replacement reads them to decide whether its conditional clip push applies."
+    },
+    {
+      "name": "CDrawingContext_ClippingScopeEnd",
+      "id": "CDrawingContext.ClippingScopeEnd",
+      "kind": "field",
+      "type": "void*",
+      "cases": [
+        {
+          "platform": "arm64",
+          "ranges": [
+            {
+              "offset": 752,
+              "otherwise": true
+            }
+          ]
+        }
+      ],
+      "notes": "End of the clipping-scope stack at CDrawingContext+0x2F0, verified together with the begin pointer at 26100.1 ARM64; PopClippingScope subtracts the 0xC0 entry stride from it."
+    },
+    {
+      "name": "CDrawingContext_ClippingScopeEntryGpuClipCount",
+      "id": "CDrawingContext.ClippingScopeEntry.GpuClipCount",
+      "kind": "field",
+      "type": "UINT64",
+      "cases": [
+        {
+          "platform": "arm64",
+          "ranges": [
+            {
+              "offset": 8,
+              "otherwise": true
+            }
+          ]
+        }
+      ],
+      "notes": "26100.1 ARM64 PushGpuClipRectInternal increments the 64-bit count at end-0xB8 (RVA 0x65950); the inlined fill cleanup decrements it after CBaseClipStack::Pop (RVA 0x1533DC). AMD64 FillShapeWithBrush does the same at RVA 0x12B6FD. Relative to the 0xC0-byte entry this is +8."
+    },
+    {
+      "name": "CDrawingContext_ClippingScopeEntryPendingObject",
+      "id": "CDrawingContext.ClippingScopeEntry.PendingObject",
+      "kind": "field",
+      "type": "void*",
+      "cases": [
+        {
+          "platform": "arm64",
+          "ranges": [
+            {
+              "offset": 32,
+              "otherwise": true
+            }
+          ]
+        }
+      ],
+      "notes": "Relative to the top clipping-scope entry, which starts 0xC0 bytes below CDrawingContext+0x2F0. The AMD64 FillShapeWithBrush body tests this pointer, expressed there as the entry end minus 0xA0, before pushing its own scope; PopClippingScope releases the object at entry+0xB0."
+    },
+    {
+      "name": "CDrawingContext_ClippingScopePushed",
+      "id": "CDrawingContext.ClippingScopePushed",
+      "kind": "field",
+      "type": "bool",
+      "cases": [
+        {
+          "platform": "arm64",
+          "ranges": [
+            {
+              "offset": 8065,
+              "otherwise": true
+            }
+          ]
+        }
+      ],
+      "notes": "Set right after a clipping scope is pushed; the AMD64 FillShapeWithBrush teardown writes it before calling PopClippingScope. Verified at 26100.1 ARM64 in CTryIgnoreCpuClippingScope::Enter (RVA 0x5A9B0), which stores a byte at CDrawingContext+0x1F81 immediately after its successful push."
+    },
+    {
+      "name": "CDrawingContext_AntialiasSource",
+      "id": "CDrawingContext.AntialiasSource",
+      "kind": "field",
+      "type": "UINT",
+      "cases": [
+        {
+          "platform": "arm64",
+          "ranges": [
+            {
+              "offset": 244,
+              "otherwise": true
+            }
+          ]
+        }
+      ],
+      "notes": "The AMD64 FillShapeWithBrush body turns this dword at CDrawingContext+0xF4 into the antialias argument as (value != 0). Verified at 26100.1 ARM64 in CDrawingContext::StrokeShapeWithBrush (RVA 0x687E0), which loads +0xF4, compares it against zero, and passes the compare-and-set result as the antialias argument of CD2DContext::DrawShape."
+    },
+    {
+      "name": "CDrawingContext_CompositingModeSource",
+      "id": "CDrawingContext.CompositingModeSource",
+      "kind": "field",
+      "type": "UINT",
+      "cases": [
+        {
+          "platform": "arm64",
+          "ranges": [
+            {
+              "offset": 248,
+              "otherwise": true
+            }
+          ]
+        }
+      ],
+      "notes": "The AMD64 FillShapeWithBrush body maps this dword at CDrawingContext+0xF8 to the primitive blend through D2DPrimitiveBlendFromMilCompositingMode. Verified at 26100.1 ARM64 in CDrawingContext::StrokeShapeWithBrush (RVA 0x687E0), which loads +0xF8 and passes that mapper's result as the primitive blend of CD2DContext::DrawShape."
+    },
+    {
+      "name": "CDrawingContext_ClipStack",
+      "id": "CDrawingContext.ClipStack",
+      "kind": "field",
+      "type": "std::byte",
+      "cases": [
+        {
+          "platform": "arm64",
+          "ranges": [
+            {
+              "offset": 3112,
+              "otherwise": true
+            }
+          ]
+        }
+      ],
+      "notes": "The AMD64 FillShapeWithBrush teardown pops this stack before PopClippingScope. CDrawingContext functions across the 26100.1 ARM64 image address the same field at +0xC28."
     }
   ]
 }

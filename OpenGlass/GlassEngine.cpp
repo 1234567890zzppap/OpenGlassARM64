@@ -48,6 +48,14 @@ void GlassEngine::LoadRegistry(bool redrawNow)
 
 	GlassService::RequestBuffer content{ GlassService::RequestType::OpenUserRegistry };
 	const auto hr = GlassService::SendRequest(content);
+	// TEMPORARY DIAGNOSTIC: the user hive handles decide whether the settings below come from
+	// HKCU or from the machine key plus built-in defaults, so record the request outcome.
+	Shared::DiagLog(
+		"registry: request hr=%08X dwmKey=%p personalizeKey=%p",
+		static_cast<unsigned>(hr),
+		content.dwmKey,
+		content.personalizeKey
+	);
 	if (SUCCEEDED(hr))
 	{
 		if (content.dwmKey)
@@ -65,8 +73,18 @@ void GlassEngine::LoadRegistry(bool redrawNow)
 void GlassEngine::UnloadRegistry()
 {
 	g_dwmKey.reset();
-	LOG_IF_FAILED(wil::reg::open_unique_key_nothrow(HKEY_LOCAL_MACHINE, DwmSettings::g_keyPath, g_machineDwmKey));
-	LOG_IF_FAILED(wil::reg::open_unique_key_nothrow(HKEY_LOCAL_MACHINE, Util::g_personalizeKeyPath, g_personalizeKey));
+	const auto machineDwmResult = wil::reg::open_unique_key_nothrow(HKEY_LOCAL_MACHINE, DwmSettings::g_keyPath, g_machineDwmKey);
+	LOG_IF_FAILED(machineDwmResult);
+	const auto machinePersonalizeResult = wil::reg::open_unique_key_nothrow(HKEY_LOCAL_MACHINE, Util::g_personalizeKeyPath, g_personalizeKey);
+	LOG_IF_FAILED(machinePersonalizeResult);
+	// TEMPORARY DIAGNOSTIC: record the machine-key fallback as well, because a failed user key
+	// leaves these as the only source the settings update can read.
+	Shared::DiagLog(
+		"registry: unload machineKey hr=%08X personalizeFallback hr=%08X key=%p",
+		static_cast<unsigned>(machineDwmResult),
+		static_cast<unsigned>(machinePersonalizeResult),
+		g_personalizeKey.get()
+	);
 }
 
 void GlassEngine::SetDwmNotificationWindow(HWND hWnd)
@@ -112,6 +130,15 @@ void GlassEngine::Update(UpdateType type, bool redrawNow)
 void GlassEngine::Startup()
 {
 	Shared::g_disabledHooks = GetDwordFromRegistry(L"DisabledHooks", 0);
+
+	// TEMPORARY DIAGNOSTIC: every diagnostic build carries its own tag, so a log file can be
+	// attributed to the exact DLL that produced it instead of being inferred from which line
+	// types happen to be present.
+#if defined(_M_ARM64)
+	Shared::DiagLog("build: tag=%s arch=arm64 disabledHooks=%08X", OPENGLASS_DIAG_TAG, Shared::g_disabledHooks.to_ulong());
+#else
+	Shared::DiagLog("build: tag=%s arch=x64 disabledHooks=%08X", OPENGLASS_DIAG_TAG, Shared::g_disabledHooks.to_ulong());
+#endif
 
 	// wait for compositor thread to be idle before starting up,
 	// to avoid racing with it and causing potential deadlock or other issues

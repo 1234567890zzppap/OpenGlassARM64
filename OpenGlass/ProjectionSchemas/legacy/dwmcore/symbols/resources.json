@@ -89,11 +89,25 @@
               "max_exclusive": null
             }
           ]
+        },
+        {
+          "platform": "arm64",
+          "type": "BYTE*",
+          "ranges": [
+            {
+              "symbol_names": [
+                "public: virtual long __cdecl CRenderDataBuilder::DrawGeometry(unsigned int,unsigned int) __ptr64"
+              ],
+              "min_inclusive": null,
+              "max_exclusive": null
+            }
+          ]
         }
       ],
       "requirement": "required",
       "kind": "raw",
-      "usage": "code_address"
+      "usage": "code_address",
+      "notes": "The draw-geometry command type is read from this function's own instruction stream, so both platforms resolve the type instead of tabulating it per build. x64 matches the 'mov dword ptr [rdx+rcx+4], imm32' store at DrawGeometry+0x54 (26100.1 reads 417); ARM64 decodes the MOVZ into the first register of the 'stp wT,wT2,[xN,#4]' store at +0x5C, which reads 444 on 22631 and 417 on 26100.1. Both windows are 128 bytes so the neighbouring DrawMesh2D store stays out of reach."
     },
     {
       "name": "Symbol_CRenderData_TryDrawCommandAsDrawList_Pre_22000",

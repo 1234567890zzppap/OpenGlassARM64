@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "Shared.hpp"
 #include "GlassFrameIntegrity.hpp"
 #include "uDwmProjection.hpp"
 #include "WindowFrameBounds.hpp"
@@ -44,10 +45,41 @@ namespace OpenGlass::GlassFrameIntegrity
 		{
 			OffsetRect(&bounds, -bounds.left, -bounds.top);
 		}
+		const auto nativeRect = *rect;
+		const auto& inside = window->GetFrameInsideMargins();
 		*rect = WindowFrameBounds::ExcludeAtlasShadow(
-			bounds, *rect, window->GetFrameInsideMargins(),
+			bounds, *rect, inside,
 			left->GetSize(), right->GetSize(), bottom->GetSize()
 		);
+		// TEMPORARY DIAGNOSTIC: record every input of this rect. The left edge is clamped with
+		// max() against the native rect and therefore hides a bad margin or atlas size, while
+		// the right edge is clamped with min() and does not - which is why one bad input can
+		// leave the right border 1px short of the frame on every window. The outside margins
+		// are logged too because their 26100 projection is unverified.
+		static LONG s_lastAtlasRectLogTick{};
+		if (Shared::DiagShouldLog(s_lastAtlasRectLogTick, 250))
+		{
+			const auto& outside = window->GetFrameOutsideMargins(false);
+			const auto leftSize = left->GetSize();
+			const auto rightSize = right->GetSize();
+			const auto bottomSize = bottom->GetSize();
+			Shared::DiagLog(
+				"frame: atlas rect win=%p hwnd=%p rel=%d bounds=(%ld,%ld,%ld,%ld) native=(%ld,%ld,%ld,%ld) inside=(%d,%d,%d,%d) outside=(%d,%d,%d,%d) atlasL=%dx%d atlasR=%dx%d atlasB=%dx%d result=(%ld,%ld,%ld,%ld)",
+				window,
+				window->GetData()->GetHwnd(),
+				relative ? 1 : 0,
+				static_cast<long>(bounds.left), static_cast<long>(bounds.top), static_cast<long>(bounds.right), static_cast<long>(bounds.bottom),
+				static_cast<long>(nativeRect.left), static_cast<long>(nativeRect.top), static_cast<long>(nativeRect.right), static_cast<long>(nativeRect.bottom),
+				static_cast<int>(inside.cxLeftWidth), static_cast<int>(inside.cxRightWidth),
+				static_cast<int>(inside.cyTopHeight), static_cast<int>(inside.cyBottomHeight),
+				static_cast<int>(outside.cxLeftWidth), static_cast<int>(outside.cxRightWidth),
+				static_cast<int>(outside.cyTopHeight), static_cast<int>(outside.cyBottomHeight),
+				static_cast<int>(leftSize.cx), static_cast<int>(leftSize.cy),
+				static_cast<int>(rightSize.cx), static_cast<int>(rightSize.cy),
+				static_cast<int>(bottomSize.cx), static_cast<int>(bottomSize.cy),
+				static_cast<long>(rect->left), static_cast<long>(rect->top), static_cast<long>(rect->right), static_cast<long>(rect->bottom)
+			);
+		}
 		return true;
 	}
 
@@ -114,6 +146,23 @@ RECT* GlassFrameIntegrity::MyCTopLevelWindow_GetActualWindowRect(
 	{
 		return rect;
 	}
+	if (respectMaximizedClip && excludeShadowMargins)
+	{
+		// TEMPORARY DIAGNOSTIC: the atlas path declined, so the caller keeps the native rect.
+		// Without this line the absence of `frame: atlas rect` would be ambiguous - it could
+		// also mean the build has no such logging at all.
+		static LONG s_lastAtlasSkipLogTick{};
+		if (Shared::DiagShouldLog(s_lastAtlasSkipLogTick, 250))
+		{
+			const auto left = This->GetNCAreaAtlasImage1();
+			const auto right = This->GetNCAreaAtlasImage2();
+			const auto bottom = This->GetNCAreaAtlasImage3();
+			Shared::DiagLog(
+				"frame: atlas rect skipped win=%p atlasL=%p atlasR=%p atlasB=%p",
+				This, left, right, bottom
+			);
+		}
+	}
 	return g_CTopLevelWindow_GetActualWindowRect_Org(This, rect, relative, respectMaximizedClip, excludeShadowMargins);
 }
 
@@ -149,6 +198,19 @@ void GlassFrameIntegrity::MyCProjectionBorderVisual_UpdateRectFromWindow(
 	{
 		RECT rect;
 		window->GetActualWindowRect(&rect, false, true, true);
+		// TEMPORARY DIAGNOSTIC: the rect that positions the window border visual. If its right
+		// edge is one pixel short of the window rect, the missing right border line is here.
+		static LONG s_lastBorderRectLogTick{};
+		if (Shared::DiagShouldLog(s_lastBorderRectLogTick, 250))
+		{
+			const auto& bounds = data->GetWindowRect();
+			Shared::DiagLog(
+				"frame: border visual win=%p hwnd=%p shim=0 rect=(%ld,%ld,%ld,%ld) bounds=(%ld,%ld,%ld,%ld)",
+				window, data->GetHwnd(),
+				static_cast<long>(rect.left), static_cast<long>(rect.top), static_cast<long>(rect.right), static_cast<long>(rect.bottom),
+				static_cast<long>(bounds.left), static_cast<long>(bounds.top), static_cast<long>(bounds.right), static_cast<long>(bounds.bottom)
+			);
+		}
 		if (uDWM::g_versionInfo.build >= os::build_w11_22h2)
 		{
 			g_CSolidRectangleVisual_UpdateRect(reinterpret_cast<uDWM::CSolidRectangleVisual*>(This), rect);
@@ -169,6 +231,17 @@ void GlassFrameIntegrity::MyCProjectionBorderVisualShim_UpdateRectFromWindow(
 	{
 		RECT rect;
 		window->GetActualWindowRect(&rect, false, true, true);
+		static LONG s_lastBorderShimRectLogTick{};
+		if (Shared::DiagShouldLog(s_lastBorderShimRectLogTick, 250))
+		{
+			const auto& bounds = data->GetWindowRect();
+			Shared::DiagLog(
+				"frame: border visual win=%p hwnd=%p shim=1 rect=(%ld,%ld,%ld,%ld) bounds=(%ld,%ld,%ld,%ld)",
+				window, data->GetHwnd(),
+				static_cast<long>(rect.left), static_cast<long>(rect.top), static_cast<long>(rect.right), static_cast<long>(rect.bottom),
+				static_cast<long>(bounds.left), static_cast<long>(bounds.top), static_cast<long>(bounds.right), static_cast<long>(bounds.bottom)
+			);
+		}
 		g_CProjectionBorderVisualShim_UpdateRect(This, rect);
 	}
 }

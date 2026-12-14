@@ -215,11 +215,28 @@
               "max_exclusive": null
             }
           ]
+        },
+        {
+          "platform": "arm64",
+          "type": "BYTE*",
+          "ranges": [
+            {
+              "symbol_names": [
+                "private: long __cdecl CTopLevelWindow::UpdateWindowVisuals(void) __ptr64"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 0
+              },
+              "max_exclusive": null
+            }
+          ]
         }
       ],
       "requirement": "required",
       "kind": "raw",
-      "usage": "code_address"
+      "usage": "code_address",
+      "notes": "Search window for the forced high-contrast patch. From 24H2 both platforms call CDesktopManager::IsHighContrastMode and CTopLevelWindow::IsShadowNCAreaPart from inside this function, so the patch locates the call site by rebuilding the direct-call encoding from the resolved callee address instead of scanning a byte pattern: x64 matches the rel32 call, ARM64 the imm26 branch. Verified at 26100.1: x64 UpdateWindowVisuals is RVA 0x205D0 with those calls at +0x31E and +0x441, ARM64 is RVA 0x353E8 with the matching bl sites at +0xBC and +0x1C4; each callee occurs exactly once inside the ARM64 window."
     },
     {
       "name": "Symbol_CTopLevelWindow_UpdateWindowVisuals_ForcedHighContrast",
@@ -237,7 +254,10 @@
                 "build": 22000,
                 "revision": 0
               },
-              "max_exclusive": null
+              "max_exclusive": {
+                "build": 26100,
+                "revision": 0
+              }
             }
           ]
         }

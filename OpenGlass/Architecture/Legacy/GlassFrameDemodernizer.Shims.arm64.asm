@@ -3,21 +3,25 @@
         IMPORT  MySetMargin_Impl
         EXPORT  MySetMargin
 
-; The x64 physical dispatcher preserves RCX because UpdateMarginsDependentOnStyle
-; privately reuses that argument register after the call. X0 cannot play that role on
-; ARM64: it carries both the first argument and the bool return, and the 22631 ARM64
-; caller reads W0 as the result (ubfm w20,w0,#0,#7 / tst / b.ne) and recomputes X0 from
-; the window object before its next call. Restoring the incoming X0 here would overwrite
-; the replacement's return value and hand UpdateMarginsDependentOnStyle a garbage bool,
-; which drops the window shadow. Keep an ordinary frame so the detour target still has a
-; relocatable prologue, and forward the ABI result unchanged.
+; uDWM 26100.1 ARM64 keeps private state live across SetMargin. At RVA 0x33298
+; the caller retains the right/top/bottom margins in W6/W7/W15, the window in
+; X12 and its data in X14. W6 feeds the new inside right margin at 0x3331C.
+; The second call at 0x3332C also needs W11 (the first change flag) and X12.
+; Save these across the entire C++ dispatch, including rundown. W0 must remain
+; the bool result, not the incoming destination pointer.
 MySetMargin
-        STP     X29, X30, [SP, #-32]!
+        STP     X29, X30, [SP, #-64]!
         MOV     X29, SP
+        STP     X6, X7, [SP, #16]
+        STP     X11, X12, [SP, #32]
+        STP     X14, X15, [SP, #48]
 
         BL      MySetMargin_Impl
 
-        LDP     X29, X30, [SP], #32
+        LDP     X14, X15, [SP, #48]
+        LDP     X11, X12, [SP, #32]
+        LDP     X6, X7, [SP, #16]
+        LDP     X29, X30, [SP], #64
         RET
 
         END

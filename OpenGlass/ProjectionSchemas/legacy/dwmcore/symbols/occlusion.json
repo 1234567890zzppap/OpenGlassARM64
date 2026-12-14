@@ -156,12 +156,31 @@
               }
             }
           ]
+        },
+        {
+          "platform": "arm64",
+          "type": "BYTE*",
+          "ranges": [
+             {
+              "symbol_names": [
+               "public: long __cdecl COcclusionContext::PreSubgraph(class CVisualTree const * __ptr64,bool * __ptr64) __ptr64"
+              ],
+              "min_inclusive": {
+               "build": 26100,
+               "revision": 0
+              },
+              "max_exclusive": {
+               "build": 26100,
+               "revision": 3624
+              }
+             }
+            ]
         }
       ],
       "requirement": "required",
       "kind": "raw",
       "usage": "code_address",
-      "notes": "Before revision 3624, the node-area comparison against COcclusionContext+0x47C is inlined here. GlassIntegrity locates the unique compare-and-branch sequence and suppresses only its below-threshold branch."
+      "notes": "Before revision 3624, the node-area comparison against COcclusionContext+0x47C is inlined here. GlassIntegrity locates the unique compare-and-branch sequence and suppresses only its below-threshold branch. ARM64 keeps the same inlined decision in AArch64 form: at 26100.1 the single site at PreSubgraph+0x11C0 loads the 0x47C field, compares with fcmpe, and skips through the cbz that follows a constant-true mov, which GlassIntegrity replaces with a nop."
     },
     {
       "name": "Symbol_COcclusionContext_NodeIntersectsOcclusionRegion_26100_3624",

@@ -16,10 +16,28 @@
               "max_exclusive": null
             }
           ]
+        },
+        {
+          "platform": "arm64",
+          "target": "&CWindowList::GetWindowListForDesktop",
+          "fallback": "&Fallback_CWindowList_GetWindowListForDesktop",
+          "ranges": [
+            {
+              "symbol_names": [
+                "public: struct _LIST_ENTRY * __ptr64 __cdecl CWindowList::GetWindowListForDesktop(unsigned __int64) __ptr64"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 0
+              },
+              "max_exclusive": null
+            }
+          ]
         }
       ],
       "requirement": "required",
-      "kind": "projected_function"
+      "kind": "projected_function",
+      "notes": "ARM64 keeps an out-of-line CWindowList::GetWindowListForDesktop from 24H2 on (verified at 26100.1 ARM64, RVA 0x133A8, next to the public GetWindowListForDesktopCanFail). Using it keeps the desktop lookup on the same code path as x64 instead of the desktop-map reconstruction below: the native function falls back to its own 'GetWindowListForDesktop::5::EmptyList' static when the desktop is unknown, where the map lookup returns null. Below 24H2 ARM64 exposes only inlined copies, so the map lookup stays the published fallback for those builds."
     },
     {
       "name": "Symbol_CWindowList_DesktopWindowListMap_FindElement",
@@ -34,14 +52,17 @@
                 "public: struct CWindowList::DESKTOP_WINDOWLIST_MAP_ENTRY * __ptr64 __cdecl CGenericTableMap<unsigned __int64,struct CWindowList::DESKTOP_WINDOWLIST_MAP_ENTRY>::FindElement(unsigned __int64) __ptr64"
               ],
               "min_inclusive": null,
-              "max_exclusive": null
+              "max_exclusive": {
+                "build": 26100,
+                "revision": 0
+              }
             }
           ]
         }
       ],
       "requirement": "required",
       "kind": "raw",
-      "notes": "ARM64 uDWM exposes CWindowList::GetWindowListForDesktop only as inlined copies; this desktop-map lookup is the equivalent entry point. Verified on 22631 ARM64 from CWindowList::StyleChange: the map sits at CWindowList+sizeof(PVOID) and the list head at entry+10*sizeof(PVOID)."
+      "notes": "ARM64 uDWM exposes CWindowList::GetWindowListForDesktop only as inlined copies below 24H2; this desktop-map lookup is the equivalent entry point there. Verified on 22631 ARM64 from CWindowList::StyleChange: the map sits at CWindowList+sizeof(PVOID) and the list head at entry+10*sizeof(PVOID). The 26100 ARM64 image no longer contains the map template, so the range stops there and the file's GetWindowListForDesktop binding takes over."
     },
     {
       "name": "Symbol_CDesktopManager_s_pDesktopManagerInstance",
@@ -104,11 +125,28 @@
               "max_exclusive": null
             }
           ]
+        },
+        {
+          "platform": "arm64",
+          "type": "BYTE*",
+          "ranges": [
+            {
+              "symbol_names": [
+                "public: static bool __cdecl CDesktopManager::IsHighContrastMode(void)"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 0
+              },
+              "max_exclusive": null
+            }
+          ]
         }
       ],
       "requirement": "required",
       "kind": "raw",
-      "usage": "code_address"
+      "usage": "code_address",
+      "notes": "24H2 anchor on both platforms. The 26100 ARM64 uDWM keeps this predicate out of line (RVA 0x194B8 at 26100.1) and UpdateWindowVisuals calls it once, where the 22631 ARM64 build reads the CDesktopManager flag inline instead. The forced-value patch therefore targets the call site on both platforms from 24H2 on."
     },
     {
       "name": "Symbol_CDesktopManager_ReleaseDXGIAdapter",

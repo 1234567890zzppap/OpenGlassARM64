@@ -6,8 +6,10 @@
 #include "GlassKernel.hpp"
 #include "GlassInfra.hpp"
 #include "GlassRenderer.hpp"
+#include "GlassIntegrity.hpp"
 #include "GlassRealizer.hpp"
 #include "D3DGlassRealizer.hpp"
+#include "GlassRenderTarget.hpp"
 #include "ReflectionRealizer.hpp"
 #include "MaterialRealizer.hpp"
 #include "D2DPrivates.hpp"
@@ -362,6 +364,20 @@ HRESULT GlassRenderer::MyCDrawingContext_DrawGeometry(
 	D2D1_RECT_F renderingShapeBounds{};
 	RETURN_IF_FAILED(renderingShape->GetTightBounds(&renderingShapeBounds, nullptr));
 	RectF::IntersectUnsafe(g_drawingWorldBounds, renderingShapeBounds);
+	// TEMPORARY DIAGNOSTIC: the rect the glass actually fills, next to the shape it came from.
+	// The right frame band is the only side that loses its native border, and this is the one
+	// place that can shorten a fill on one side only.
+	static LONG s_lastFillLogTick{};
+	if (Shared::DiagShouldLog(s_lastFillLogTick, 250))
+	{
+		Shared::DiagLog(
+			"fill: win=%p fill=(%.1f,%.1f,%.1f,%.1f) shape=(%.1f,%.1f,%.1f,%.1f) rects=%u",
+			GlassInfra::g_window,
+			g_drawingWorldBounds.left, g_drawingWorldBounds.top, g_drawingWorldBounds.right, g_drawingWorldBounds.bottom,
+			renderingShapeBounds.left, renderingShapeBounds.top, renderingShapeBounds.right, renderingShapeBounds.bottom,
+			rectanglesCount
+		);
+	}
 	if (
 		occlusionContext &&
 		occlusionContext->GetArrayBasedCoverageSet()->IsCovered(
@@ -567,6 +583,125 @@ HRESULT GlassRenderer::MyCDrawingContext_DrawGeometry(
 	return S_OK;
 }
 
+#if defined(_M_ARM64)
+namespace
+{
+	// The aggregate the AMD64 body builds for the clip containment test: the shape's tight
+	// bounds followed by the two zeroed z components of TMil3DRect.
+	struct ShapeBounds3D
+	{
+		D2D1_RECT_F bounds;
+		float z0;
+		float z1;
+	};
+
+	// Length of one clipping-scope entry, taken from the stride CDrawingContext::
+	// PopClippingScope uses to walk the stack at CDrawingContext+0x2E8/+0x2F0.
+	constexpr std::ptrdiff_t clippingScopeEntrySize = 0xC0;
+}
+
+HRESULT dwmcore::Fallback_CDrawingContext_FillShapeWithBrush(
+	dwmcore::CDrawingContext* This,
+	const dwmcore::CShape* shape,
+	const ID2D1Brush* brush
+)
+{
+	// Reimplementation of AMD64 CDrawingContext::FillShapeWithBrush for the ARM64 builds
+	// that inline every caller. Every step and every argument repeats the AMD64 body:
+	// geometry, the conditional clipping scope, the render-state apply, the D2D fill through
+	// CD2DContext::FillShape, and the scope teardown. The AMD64 instrumentation call on a
+	// failing HRESULT is omitted because it only reports DWM source positions; the HRESULT
+	// values and the order of the teardown are unchanged.
+	ID2D1Geometry* geometry{ nullptr };
+	const auto geometryScope = wil::scope_exit([&geometry]
+	{
+		if (geometry)
+		{
+			geometry->Release();
+		}
+	});
+	RETURN_IF_FAILED(shape->GetD2DGeometry(nullptr, &geometry));
+
+	bool clipScopePushed{ false };
+	const auto clipScope = wil::scope_exit([This, &clipScopePushed]
+	{
+		if (clipScopePushed)
+		{
+			dwmcore::Symbol_CBaseClipStack_Pop.get()(dwmcore::CDrawingContext_ClipStack.address(This));
+			const auto entry = reinterpret_cast<std::byte*>(
+				dwmcore::CDrawingContext_ClippingScopeEnd.read(This)
+			) - clippingScopeEntrySize;
+			--dwmcore::CDrawingContext_ClippingScopeEntryGpuClipCount.ref(entry);
+			dwmcore::CDrawingContext_ClippingScopePushed.ref(This) = true;
+			dwmcore::Symbol_CDrawingContext_PopClippingScope.get()(This, false);
+		}
+	});
+
+	const auto clippingScopeEnd = dwmcore::CDrawingContext_ClippingScopeEnd.read(This);
+	if (
+		clippingScopeEnd != dwmcore::CDrawingContext_ClippingScopeBegin.read(This) &&
+		*dwmcore::CDrawingContext_ClippingScopeEntryPendingObject.address(
+			reinterpret_cast<std::byte*>(clippingScopeEnd) - clippingScopeEntrySize
+		)
+	)
+	{
+		ShapeBounds3D shapeBounds{};
+		RETURN_IF_FAILED(shape->GetTightBounds(&shapeBounds.bounds, nullptr));
+
+		if (dwmcore::Symbol_CDrawingContext_DoesCpuClipFullyContainRect.get()(
+			This,
+			&shapeBounds,
+			*This->GetWorldTransform()
+		))
+		{
+			D2D1_RECT_F clipRect{};
+			RETURN_IF_FAILED(dwmcore::Symbol_CDrawingContext_PushClippingScope.get()(
+				This,
+				nullptr,
+				true,
+				true,
+				This->GetWorldTransform(),
+				&clipRect
+			));
+
+			const auto pushed = dwmcore::Symbol_CDrawingContext_PushGpuClipRectInternal.get()(
+				This,
+				nullptr,
+				&clipRect,
+				D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+				true
+			);
+			if (FAILED(pushed))
+			{
+				dwmcore::Symbol_CDrawingContext_PopClippingScope.get()(This, false);
+				RETURN_IF_FAILED(pushed);
+			}
+			clipScopePushed = true;
+		}
+	}
+
+	RETURN_IF_FAILED(dwmcore::IDrawingContext_ApplyRenderState_VtableSlot.read(
+		HookHelper::get_vftable_from(This->GetInterface())
+	)(This->GetInterface()));
+
+	const auto antialias = dwmcore::CDrawingContext_AntialiasSource.read(This) != 0
+		? D2D1_ANTIALIAS_MODE_ALIASED
+		: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+	const auto primitiveBlend = dwmcore::Symbol_D2DPrimitiveBlendFromMilCompositingMode.get()(
+		dwmcore::CDrawingContext_CompositingModeSource.read(This)
+	);
+
+	return dwmcore::Symbol_CD2DContext_FillShape.get()(
+		This->GetD3DDevice()->GetD2DContext(),
+		This->GetD2DContextOwner(),
+		geometry,
+		const_cast<ID2D1Brush*>(brush),
+		antialias,
+		primitiveBlend
+	);
+}
+#endif
+
 void GlassRenderer::MyID2D1DeviceContext_FillGeometry(
 	ID2D1DeviceContext* This,
 	ID2D1Geometry* geometry,
@@ -654,55 +789,17 @@ void GlassRenderer::MyID2D1DeviceContext_FillGeometry(
 		else
 		{
 			auto& d3dGlassRealizer = std::get<CD3DGlassRealizer>(g_currentDeviceResources->m_glassRealizer);
-			if (uDWM::g_versionInfo.build < os::build_w10_2004)
+			auto& target = GlassIntegrity::GetRenderTarget();
+			if (SUCCEEDED_LOG(target.Ensure(This)))
 			{
-				const auto renderTarget = g_drawingContextNoRef->GetRenderTarget();
-				const auto d3dSurface = renderTarget->GetTargetSurfaceNoRef();
-
-				const auto texture2D = d3dSurface->GetTexture2D();
-				const auto renderTargetView = d3dSurface->GetRenderTargetView();
-				const auto shaderResourceView = d3dSurface->GetShaderResourceView();
-
 				LOG_IF_FAILED(
 					d3dGlassRealizer.Render(
 						g_drawingContextNoRef->GetD3DDevice()->GetDevice(),
 						g_drawingContextNoRef->GetD3DDevice()->GetImmediateContext(),
-						texture2D,
-						renderTargetView,
-						shaderResourceView,
-						geometry,
-						g_drawingWorldBounds,
-						g_rectangleSpan,
-						g_params,
-						g_type
-					)
-				);
-			}
-			else
-			{
-				const auto deviceTarget = g_drawingContextNoRef->GetDeviceTarget();
-				const auto deviceTexture = deviceTarget->GetDeviceTexture();
-
-				auto texture2D = deviceTexture->GetTexture2D();
-				const auto renderTargetView = deviceTarget->GetRenderTargetView();
-				const auto shaderResourceView = deviceTexture->GetShaderResourceView();
-
-				winrt::com_ptr<ID3D11Texture2D> backBufferTexture{};
-				if (!texture2D)
-				{
-					winrt::com_ptr<ID2D1Bitmap1> renderTargetBitmap{};
-					THROW_IF_FAILED(Util::GetTargetBitmapFromD2DContext(This, renderTargetBitmap));
-					THROW_IF_FAILED(Util::GetTextureFromD2DBitmap(renderTargetBitmap.get(), backBufferTexture));
-					texture2D = backBufferTexture.get();
-				}
-
-				LOG_IF_FAILED(
-					d3dGlassRealizer.Render(
-						g_drawingContextNoRef->GetD3DDevice()->GetDevice(),
-						g_drawingContextNoRef->GetD3DDevice()->GetImmediateContext(),
-						texture2D,
-						renderTargetView,
-						shaderResourceView,
+						target.GetTexture(),
+						target.GetSubresource(),
+						target.GetRenderTargetView(),
+						target.GetShaderResourceView(),
 						geometry,
 						g_drawingWorldBounds,
 						g_rectangleSpan,

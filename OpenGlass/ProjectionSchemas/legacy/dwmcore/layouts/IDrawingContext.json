@@ -1,6 +1,24 @@
 {
   "layouts": [
     {
+      "name": "IDrawingContext_ApplyRenderState_VtableSlot",
+      "id": "IDrawingContext.ApplyRenderState.vtable_slot",
+      "kind": "vtable_slot",
+      "type": "HRESULT (*)(void*)",
+      "cases": [
+        {
+          "platform": "arm64",
+          "ranges": [
+            {
+              "offset": 112,
+              "otherwise": true
+            }
+          ]
+        }
+      ],
+      "notes": "The AMD64 FillShapeWithBrush body applies pending render state through this slot on the IDrawingContext subobject at CDrawingContext+0x10 before it fills. CDrawingContext::Clear (RVA 0x59040 at 26100.1 ARM64) dispatches through the same slot and only then calls CDrawingContext::ApplyRenderStateInternal, which pins the offset on the ARM64 image."
+    },
+    {
       "name": "IDrawingContext_DrawGeometry_VtableSlot",
       "id": "IDrawingContext.DrawGeometry.vtable_slot",
       "kind": "vtable_slot",

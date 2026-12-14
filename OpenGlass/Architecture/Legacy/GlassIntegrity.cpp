@@ -7,6 +7,7 @@
 #include "GlassInfra.hpp"
 #include "GlassIntegrity.hpp"
 #include "GlassSafetyZoneLayer.hpp"
+#include "GlassRenderTarget.hpp"
 #include "GlassCoverageSet.hpp"
 #include "GlassRenderer.hpp"
 
@@ -14,6 +15,13 @@ using namespace OpenGlass;
 
 namespace OpenGlass::GlassIntegrity
 {
+	CGlassRenderTarget* g_renderTarget{};
+
+	CGlassRenderTarget& GetRenderTarget()
+	{
+		return *g_renderTarget;
+	}
+
 #if !defined(_M_ARM64)
 	HRESULT MyCOverlayContext_CheckAndRecordOverlayCandidate(
 		dwmcore::COverlayContext* This,
@@ -321,8 +329,22 @@ namespace OpenGlass::GlassIntegrity
 	Projection::Detour<dwmcore::Symbol_COcclusionContext_SetDeviceTransform, &MyCOcclusionContext_SetDeviceTransform> g_COcclusionContext_SetDeviceTransform_Org{};
 	Projection::Detour<dwmcore::Symbol_COcclusionContext__COcclusionContext, &MyCOcclusionContext_Destructor> g_COcclusionContext_Destructor_Org{};
 
+#if defined(_M_ARM64)
+	extern "C" bool MyCArrayBasedCoverageSet_IsCovered_Pre_26100_Dispatch(
+		dwmcore::CArrayBasedCoverageSet* This, const D2D1_RECT_F& coverage, int depth, bool unknown
+	);
+	Projection::CustomDispatchDetour<dwmcore::Symbol_CArrayBasedCoverageSet_IsCovered_Pre_26100, &MyCArrayBasedCoverageSet_IsCovered_Pre_26100_Dispatch> g_CArrayBasedCoverageSet_IsCovered_Pre_26100_Org{};
+
+	extern "C" bool MyCArrayBasedCoverageSet_IsCovered_Pre_26100_Impl(
+		dwmcore::CArrayBasedCoverageSet* This, const D2D1_RECT_F& coverage, int depth, bool unknown
+	)
+	{
+		return g_CArrayBasedCoverageSet_IsCovered_Pre_26100_Org.Dispatch(
+			&MyCArrayBasedCoverageSet_IsCovered_Pre_26100, This, coverage, depth, unknown
+		);
+	}
+#else
 	Projection::Detour<dwmcore::Symbol_CArrayBasedCoverageSet_IsCovered_Pre_26100, &MyCArrayBasedCoverageSet_IsCovered_Pre_26100> g_CArrayBasedCoverageSet_IsCovered_Pre_26100_Org{};
-#if !defined(_M_ARM64)
 	Projection::Detour<dwmcore::Symbol_CArrayBasedCoverageSet_IsCovered_26100_Pre_4484, &MyCArrayBasedCoverageSet_IsCovered_26100_Pre_4484> g_CArrayBasedCoverageSet_IsCovered_26100_Pre_4484_Org{};
 	Projection::Detour<dwmcore::Symbol_CArrayBasedCoverageSet_IsCovered_26100, &MyCArrayBasedCoverageSet_IsCovered_26100> g_CArrayBasedCoverageSet_IsCovered_26100_Org{};
 #endif
@@ -496,6 +518,15 @@ namespace OpenGlass::GlassIntegrity
 		// nop
 		0x90
 	};
+	uint8_t* g_COcclusionContext_MinimumOcclusionAreaBranch_PatchLocation = nullptr;
+	HookHelper::InstructionPatch g_COcclusionContext_MinimumOcclusionAreaBranch_Patch;
+#else
+	// The same decision as the x64 comiss/jb pair above, in AArch64 form: the minimum
+	// occlusion-area field is compared with fcmpe, a constant-true mov feeds the skip test,
+	// and the cbz after it is the branch that drops the subtree. Replacing that cbz with a
+	// nop keeps the subtree reachable exactly like the x64 nop above.
+	constexpr std::uint32_t Arm64NopInstruction = 0xD503201Fu;
+	constexpr std::uint32_t Arm64MinimumOcclusionAreaSiteInstructions = 5;
 	uint8_t* g_COcclusionContext_MinimumOcclusionAreaBranch_PatchLocation = nullptr;
 	HookHelper::InstructionPatch g_COcclusionContext_MinimumOcclusionAreaBranch_Patch;
 #endif
@@ -1025,6 +1056,27 @@ HRESULT GlassIntegrity::MyCOcclusionContext_DrawGeometry(
 	const auto valid = reinterpreter.GetIsValid();
 	const auto active = reinterpreter.GetIsActive();
 	const auto maximized = reinterpreter.GetIsMaximized();
+
+	// TEMPORARY DIAGNOSTIC: rate-limited sample of the branch this frame geometry takes, which is
+	// what decides between glass, solid color and no fill at all.
+	static LONG s_lastDrawLogTick{};
+	if (Shared::DiagShouldLog(s_lastDrawLogTick))
+	{
+		UINT rectangleCount{};
+		geometryShape->IsRectangles(&rectangleCount);
+		Shared::DiagLog(
+			"draw: valid=%d active=%d maximized=%d color=(%.3f,%.3f,%.3f,%.3f) expansion=%d rectangles=%u type=%u transparencyDisabled=%d blur=%.2f",
+			valid ? 1 : 0,
+			active ? 1 : 0,
+			maximized ? 1 : 0,
+			static_cast<double>(color.r), static_cast<double>(color.g), static_cast<double>(color.b), static_cast<double>(color.a),
+			expansion,
+			rectangleCount,
+			static_cast<unsigned>(Shared::g_type),
+			Shared::IsTransparencyDisabled() ? 1 : 0,
+			static_cast<double>(Shared::g_blurAmount)
+		);
+	}
 
 	if (
 		GlassKernel::CRealizedGlassColorizationParameters realizedGlassColorizationParameters;
@@ -1628,6 +1680,14 @@ HRESULT GlassIntegrity::MyCDrawingContext_DrawVisualTree(
 	T&& callback
 )
 {
+	// Keep each nested tree's target views alive only until that draw returns.
+	CGlassRenderTarget target;
+	const auto previousTarget = std::exchange(g_renderTarget, &target);
+	const auto restoreTarget = wil::scope_exit([previousTarget]
+	{
+		g_renderTarget = previousTarget;
+	});
+
 	HRESULT hr{ S_OK };
 
 	const auto safetyZonePoolCleanup = wil::scope_exit([]
@@ -1924,9 +1984,7 @@ void GlassIntegrity::Startup()
 	const auto hasCDirtyRegionGetOptimizedRect26100_Pre_1000 = static_cast<bool>(dwmcore::Symbol_CDirtyRegion_GetOptimizedRect_26100_Pre_1000);
 	const auto hasCTreeDirtyGetOptimizedRect = static_cast<bool>(dwmcore::Symbol_CTreeDirty_GetOptimizedRect);
 #endif
-#if !defined(_M_ARM64)
 	const auto hasInlinedMinimumOcclusionAreaBranch = static_cast<bool>(dwmcore::Symbol_COcclusionContext_PreSubgraph_26100_Pre_3624);
-#endif
 #if !defined(_M_ARM64)
 	const auto hasNodeIntersectsOcclusionRegion = static_cast<bool>(dwmcore::Symbol_COcclusionContext_NodeIntersectsOcclusionRegion_26100_3624);
 #endif
@@ -1956,7 +2014,77 @@ void GlassIntegrity::Startup()
 		);
 		HookHelper::GetCurrentHookTransaction().Apply(g_COcclusionContext_IsDeviceTransformAssigned_Patch);
 	}
-#if !defined(_M_ARM64)
+#if defined(_M_ARM64)
+	if (hasInlinedMinimumOcclusionAreaBranch)
+	{
+		// Same decision the x64 pattern above neutralises, decoded from the AArch64 form:
+		// the minimum occlusion-area field at 0x47C is compared with fcmpe, the following
+		// mov carries a constant true into the skip test, and the cbz after it is the branch
+		// that drops the subtree. Verified at 26100.1 ARM64: exactly one site, at
+		// PreSubgraph+0x11C0 (cbz w8,0x83370), reached from both the fcmpe fall-through and
+		// the b.lt block.
+		const auto instructions = reinterpret_cast<const std::uint32_t*>(
+			static_cast<const BYTE*>(dwmcore::Symbol_COcclusionContext_PreSubgraph_26100_Pre_3624.get())
+		);
+		constexpr std::uint32_t windowInstructions = 0x2000 / sizeof(std::uint32_t);
+		std::uint32_t siteIndex{};
+		std::uint32_t siteCount{};
+		for (std::uint32_t index = 0; index + Arm64MinimumOcclusionAreaSiteInstructions <= windowInstructions; index++)
+		{
+			const auto load = instructions[index];
+			const auto compare = instructions[index + 1];
+			const auto constantBranch = instructions[index + 2];
+			const auto constant = instructions[index + 3];
+			const auto skip = instructions[index + 4];
+			// ldr sN,[xM,#0x47C]
+			if ((load & 0xFFC00000u) != 0xBD400000u || ((load >> 10) & 0xFFFu) * 4u != 0x47Cu)
+			{
+				continue;
+			}
+			// fcmpe sN,sM
+			if ((compare & 0xFFE0FC1Fu) != 0x1E202010u)
+			{
+				continue;
+			}
+			// b.lt +0x10
+			if (
+				(constantBranch & 0xFF000010u) != 0x54000000u ||
+				(constantBranch & 0xFu) != 0xBu ||
+				((constantBranch >> 5) & 0x7FFFFu) != 4u
+			)
+			{
+				continue;
+			}
+			// mov wD,#1
+			if ((constant & 0x7F800000u) != 0x52800000u || ((constant >> 5) & 0xFFFFu) != 1u)
+			{
+				continue;
+			}
+			// cbz wD,<skip>
+			if ((skip & 0x7F000000u) != 0x34000000u || (skip & 0x1Fu) != (constant & 0x1Fu))
+			{
+				continue;
+			}
+			siteIndex = index + 4;
+			siteCount++;
+		}
+		FAIL_FAST_IF_FAILED_MSG(siteCount ? S_OK : E_NOINTERFACE, "The inlined minimum occlusion-area branch was not found");
+		FAIL_FAST_IF_FAILED_MSG(siteCount == 1 ? S_OK : E_UNEXPECTED, "The inlined minimum occlusion-area branch is ambiguous");
+
+		const auto site = const_cast<std::uint32_t*>(instructions + siteIndex);
+		g_COcclusionContext_MinimumOcclusionAreaBranch_PatchLocation = reinterpret_cast<uint8_t*>(site);
+		const auto replaced = reinterpret_cast<const uint8_t*>(&Arm64NopInstruction);
+		g_COcclusionContext_MinimumOcclusionAreaBranch_Patch.Prepare(
+			g_COcclusionContext_MinimumOcclusionAreaBranch_PatchLocation,
+			std::vector<uint8_t>(
+				g_COcclusionContext_MinimumOcclusionAreaBranch_PatchLocation,
+				g_COcclusionContext_MinimumOcclusionAreaBranch_PatchLocation + sizeof(std::uint32_t)
+			),
+			std::vector<uint8_t>(replaced, replaced + sizeof(std::uint32_t))
+		);
+		HookHelper::GetCurrentHookTransaction().Apply(g_COcclusionContext_MinimumOcclusionAreaBranch_Patch);
+	}
+#else
 	if (hasInlinedMinimumOcclusionAreaBranch)
 	{
 		const auto preSubgraph = reinterpret_cast<const uint8_t*>(
@@ -2046,12 +2174,10 @@ void GlassIntegrity::Startup()
 
 void GlassIntegrity::Shutdown()
 {
-#if !defined(_M_ARM64)
 	if (g_COcclusionContext_MinimumOcclusionAreaBranch_PatchLocation)
 	{
 		HookHelper::GetCurrentHookTransaction().Apply(g_COcclusionContext_MinimumOcclusionAreaBranch_Patch);
 	}
-#endif
 	if (g_COcclusionContext_IsDeviceTransformAssigned_PatchLocation)
 	{
 		HookHelper::GetCurrentHookTransaction().Apply(g_COcclusionContext_IsDeviceTransformAssigned_Patch);
@@ -2139,9 +2265,7 @@ void GlassIntegrity::Shutdown()
 
 void GlassIntegrity::Cleanup()
 {
-#if !defined(_M_ARM64)
 	g_COcclusionContext_MinimumOcclusionAreaBranch_PatchLocation = nullptr;
-#endif
 	g_lastCollectedOcclusionRectangle = {};
 	CArrayBasedGlassCoverageSet::RemoveAll();
 	g_shrunkCoverageSetMap.clear();

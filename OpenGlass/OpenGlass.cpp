@@ -59,13 +59,27 @@ namespace OpenGlass
 	bool g_symbolRequiresDownloading{ false };
 	bool g_symbolDownloadCompleted{ false };
 	std::wstring g_detailsInfo{};
+
+	static LRESULT CallOriginalNotificationWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+	{
+		// g_oldWndProc is null before Startup installs the subclass and again after Shutdown
+		// clears it, while this window procedure can still receive posts from the queue in
+		// between. Forwarding to the saved original in that window branched to address zero:
+		// DWM crashed with STATUS_ACCESS_VIOLATION and
+		// SOFTWARE_NX_FAULT_NULL_INVALID_POINTER_EXECUTE on OpenGlass!DwmNotificationWndProc.
+		if (!g_oldWndProc)
+		{
+			return DefWindowProcW(hWnd, uMsg, wParam, lParam);
+		}
+		return g_oldWndProc(hWnd, uMsg, wParam, lParam);
+	}
 }
 
 LRESULT CALLBACK OpenGlass::DwmNotificationWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
 	if (g_lifecycleState.load(std::memory_order_acquire) != LifecycleState::Active)
 	{
-		return g_oldWndProc(hWnd, uMsg, wParam, lParam);
+		return CallOriginalNotificationWndProc(hWnd, uMsg, wParam, lParam);
 	}
 	switch (uMsg)
 	{
@@ -116,7 +130,7 @@ LRESULT CALLBACK OpenGlass::DwmNotificationWndProc(HWND hWnd, UINT uMsg, WPARAM 
 			break;
 	}
 
-	return g_oldWndProc(hWnd, uMsg, wParam, lParam);
+	return CallOriginalNotificationWndProc(hWnd, uMsg, wParam, lParam);
 }
 
 DWORD OpenGlass::SymbolLoaderUIThreadEntryPoint(PVOID)

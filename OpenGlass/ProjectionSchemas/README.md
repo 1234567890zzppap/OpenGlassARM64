@@ -45,33 +45,52 @@ Symbol and Layout references. Compiler CPU macro profiles can overlap, so predic
 The ARM64 inventories carry platform groups only where the verified ARM64 binaries
 differ from x64. The confirmed differences are:
 
-- `CWindowList::GetWindowListForDesktop` is not exported and survives only as inlined
-  copies, so `GlassInfra.cpp` reimplements it from
+- `CDrawingContext::FillShapeWithBrush` is Required on x64 and on ARM64 before
+  build 26100 (native at RVA 0x6BA60 on ARM64 22621.7517). ARM64 26100.1 inlines
+  the fill. From 26100 the ARM64 projection prefers a matching native function
+  and otherwise publishes the reconstructed fill. Its seven raw dependencies
+  are Required in this interval, so an incomplete set cannot reach the renderer.
+  The helper Symbols and private clipping Layouts are not part of the x64 inventory.
+- `CWindowList::GetWindowListForDesktop` exists only as inlined copies before 24H2, so
+  `GlassInfra.cpp` reimplements it from
   `CGenericTableMap<unsigned __int64, CWindowList::DESKTOP_WINDOWLIST_MAP_ENTRY>::FindElement`
   plus the `CWindowList.DesktopWindowListMap` and
   `CWindowList.DESKTOP_WINDOWLIST_MAP_ENTRY.RList` Layouts, and reports an unknown
-  desktop instead of returning a sentinel list. Both Layouts are arm64-only.
-- `CDesktopManager::IsHighContrastMode`, `CTopLevelWindow::IsShadowNCAreaPart` and
-  `CRenderDataBuilder::DrawGeometry` are neither exported nor called on ARM64. They
-  stay x64-only descriptors: the x64 call-site scan and instruction scan are replaced
-  by the ARM64 alternatives below, so an ARM64 inventory must not carry them as
-  Required prerequisites.
-- ARM64 reads the high-contrast flag inline inside `CTopLevelWindow::UpdateWindowVisuals`,
-  so the x64 call-site scan is replaced by a byte-pattern patch anchored on that
-  function (`CTopLevelWindow::UpdateWindowVisuals.forcedHighContrast`, arm64-only,
-  optional). Only the read that captures the bool consumed by the later background and
-  border code is forced; forcing the rectangle-clear read removes the background fill,
-  and faking the flag for the whole call also reaches the rounded-border color and
-  paints a black ring. That one decision is not enough on its own: the forced block
-  also evaluates the inlined `(part - 0x12) <= 3` shadow-part test that x64 separately
-  forces out of range, and leaving it alone sends the shadow NC area parts down their
-  special path, which drops the drop shadow as soon as the modern border is disabled.
-  Both decisions are forced from the same anchored search window, and the branch is
-  re-encoded as an unconditional branch to its own target. Both are verified on the
-  22631 ARM64 build.
-- The 23H2 draw-geometry command type is the constant 444. The x64 instruction scan
-  cannot match AArch64 code, so `GlassInfra.cpp` selects it from the build instead of
-  scanning.
+  desktop instead of returning a sentinel list. Both Layouts are arm64-only. From 24H2
+  the native function exists again (verified at 26100.1 ARM64, RVA 0x133A8) and the map
+  lookup becomes the published arm64 fallback, so ARM64 uses the same lookup path as
+  x64 there, including its own empty-list sentinel.
+- Below 24H2 ARM64 reads the high-contrast flag inline inside
+  `CTopLevelWindow::UpdateWindowVisuals`, so the x64 call-site scan is replaced by a
+  byte-pattern patch anchored on that function
+  (`CTopLevelWindow::UpdateWindowVisuals.forcedHighContrast`, arm64-only, optional).
+  Only the read that captures the bool consumed by the later background and border code
+  is forced; forcing the rectangle-clear read removes the background fill, and faking
+  the flag for the whole call also reaches the rounded-border color and paints a black
+  ring. That one decision is not enough on its own: the forced block also evaluates the
+  inlined `(part - 0x12) <= 3` shadow-part test that x64 separately forces out of
+  range, and leaving it alone sends the shadow NC area parts down their special path,
+  which drops the drop shadow as soon as the modern border is disabled. Both decisions
+  are forced from the same anchored search window, and the branch is re-encoded as an
+  unconditional branch to its own target. Both are verified on the 22631 ARM64 build.
+- From 24H2 the ARM64 uDWM keeps `CDesktopManager::IsHighContrastMode` and
+  `CTopLevelWindow::IsShadowNCAreaPart` out of line and calls each exactly once from
+  `CTopLevelWindow::UpdateWindowVisuals`, exactly as x64 does. Those three descriptors
+  therefore carry an arm64 group from build 26100, and the patch is located the same
+  way on both platforms: the direct-call encoding is rebuilt from the resolved callee
+  address (x64 `call rel32`, ARM64 `bl imm26`) and replaced with the constant return
+  (x64 `mov al,imm8`, ARM64 `mov w0,imm`). The 22631 anchor above is bounded to builds
+  before 26100 so only one descriptor names that function per platform and version.
+- The draw-geometry command type is read from `CRenderDataBuilder::DrawGeometry` on both
+  platforms instead of being tabulated per build. x64 matches its
+  `mov dword ptr [rdx+rcx+4], imm32` store; ARM64 decodes the `movz` feeding the
+  `stp wT,wT2,[xN,#4]` store, which reads 444 on 22631 and 417 on 26100.1. Both windows
+  are 128 bytes, so the neighbouring `DrawMesh2D` store stays out of reach.
+- Before 26100.3624 the minimum occlusion-area decision is inlined in
+  `COcclusionContext::PreSubgraph` on both platforms and each inventory suppresses only
+  its below-threshold branch: x64 replaces the `comiss`/`jb` pair's branch, ARM64
+  replaces the `cbz` that follows the `fcmpe`/constant-true `mov` pair (verified at
+  26100.1 ARM64, the single site at `PreSubgraph+0x11C0`).
 - `CRenderData::TryDrawCommandAsDrawList` takes its `gsl::span<const BYTE>` by value in
   registers on AAPCS64, while x64 lowers the same 16-byte aggregate to a reference.
   Both versioned logical Symbols therefore carry separate x64 and arm64 binding groups
@@ -81,13 +100,27 @@ Older ARM64 builds stay unsupported where their evidence is missing: the desktop
 Layouts are verified only from Windows 11 on ARM64, and the ARM64 build reports an
 unknown desktop below that boundary instead of guessing offsets.
 
-The 24H2 occlusion, overlay and dirty-region patch targets, and the two 24H2 render
-hook targets, are x64-only inventories. Their evidence is x64 machine code: byte
-patterns, inlined comparison encodings and detour contracts that were audited on the
-x64 binaries. ARM64 has neither those patterns nor an audited counterpart, so those
-descriptors carry a `platform: "x64"` group and their consumers in
-`GlassIntegrity.cpp` and `GlassReflectionHandler.cpp` sit inside
-`#if !defined(_M_ARM64)`. The x64 inventory keeps every descriptor unchanged.
+The 24H2 overlay, coverage-set, dirty-region and render hook targets that remain
+x64-only are exactly the ones whose ARM64 counterparts have no audited detour contract
+yet: `COverlayContext::CheckAndRecordOverlayCandidate.26100.8328`,
+`CArrayBasedCoverageSet::IsCovered.26100` and its `pre4484` variant,
+`COcclusionContext::NodeIntersectsOcclusionRegion.26100.3624`,
+`COcclusionContext::CollectRectangleForOcclusion.26100.7840`,
+`CDirtyRegion::GetOptimizedRect.26100.pre1000`, `CTreeDirty::GetOptimizedRect`,
+`CRenderData::DrawImageResource_FillMode.26100.2454` and
+`CLivePreview::_UpdateResourcesForMonitorHelper`. They keep a `platform: "x64"` group
+and their consumers in `GlassIntegrity.cpp` and `GlassReflectionHandler.cpp` stay inside
+`#if !defined(_M_ARM64)`. On ARM64 26100.1 the native compositor also retains
+`COcclusionContext::CheckAndRecordOverlayCandidate.26100` and
+`COcclusionContext::CollectRectangleForOcclusion.26100.pre7840`. Both hooks remain
+x64-only: matching PDB prototypes did not establish a safe ARM64 calling contract,
+and enabling the pair caused intermittent crashes. The remaining ARM64 render paths
+are active; they do not provide the same overlay and coverage corrections as x64.
+`CDirtyRegion::GetOptimizedRect` needs
+particular care when it is added: it returns a 16-byte `TMilRect_` that x64 lowers to a
+hidden result pointer while AAPCS64 returns it in `s0`-`s3`, so the arm64 group must
+declare a by-value return and its detour signature must match. The x64 inventory keeps
+every descriptor unchanged.
 
 ```text
 <architecture>/
