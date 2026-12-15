@@ -16,17 +16,17 @@ namespace OpenGlass::GlassFrameEnhancer
 	
 	Projection::Detour<uDWM::Symbol_CTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_Pre_19041, &MyCTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_Before_W10_2004> g_CTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_Before_W10_2004_Org{};
 #if defined(_M_ARM64)
-	// ARM64 uDWM 22621.7517: the leaf at RVA 0x36B0 branches from +0x1C
-	// and +0x30 back to its true result at +8. That instruction is inside
-	// the displaced entry. Returning there via the trampoline loops between
-	// +8 and +0x10 on the LPC thread (e.g. part 18, CloneOptions 2).
+	// Every audited ARM64 22621 leaf has the same predicate and branches
+	// back to its true result inside the displaced entry. Delegating via
+	// the trampoline loops on the LPC thread (e.g. part 18, CloneOptions 2).
+	// 26100 has a separate prologue and must keep normal delegation.
 	// Use the native predicate for both normal delegation and closed rundown.
 	struct AtlasCloneDispatch
 	{
 		static constexpr auto InvokeReplacement = &MyCTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_At_Least_W10_2004;
 		using Function = decltype(&MyCTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_At_Least_W10_2004);
 
-		static bool ShouldCloneAtlasImage22621_7517(uDWM::CTopLevelAtlasedRectsVisual*, const uDWM::CAtlasedImage* image, UINT options)
+		static bool ShouldCloneAtlasImage22621(uDWM::CTopLevelAtlasedRectsVisual*, const uDWM::CAtlasedImage* image, UINT options)
 		{
 			if (!(options & 2u))
 			{
@@ -38,9 +38,9 @@ namespace OpenGlass::GlassFrameEnhancer
 
 		static Function EntryOriginal() noexcept
 		{
-			if (uDWM::g_versionInfo.build == 22621 && uDWM::g_versionInfo.revision == 7517)
+			if (uDWM::g_versionInfo.build == os::build_w11_22h2)
 			{
-				return &ShouldCloneAtlasImage22621_7517;
+				return &ShouldCloneAtlasImage22621;
 			}
 			return Projection::DetourSymbolState<uDWM::Symbol_CTopLevelAtlasedRectsVisual_ShouldCloneAtlasImage_19041>::s_entryOriginal;
 		}

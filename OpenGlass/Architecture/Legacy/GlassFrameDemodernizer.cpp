@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Shared.hpp"
 #include "GlassFrameDemodernizer.hpp"
+#include "GlassInfra.hpp"
 #include "DetourChains.hpp"
 
 using namespace OpenGlass;
@@ -206,27 +207,48 @@ namespace
 {
 	// The x64 builds force the inlined CDesktopManager::IsHighContrastMode result inside
 	// CTopLevelWindow::UpdateWindowVisuals by rewriting instruction bytes that they locate
-	// by scanning for x86 call and test sequences. ARM64 uDWM never calls that predicate:
-	// it reads the flag inline twice, once to clear a rectangle and skip the modern
-	// background block, and once to capture a bool that the later border and background
-	// code consumes. Only the captured-bool read is forced here. Faking the flag for the
-	// whole call also reaches GetRoundedBorderColor and the border brush setup, which paints
-	// the window border black, and forcing the rect-clear read removes the background fill
-	// again; both were reproduced on the 22631 ARM64 build.
-	UCHAR g_arm64ForcedHighContrast_BoolCapture_Instructions[]
+	// by scanning for x86 call and test sequences. On ARM64 22621 the bool
+	// comes from IsHighContrastMode or an inlined flag read. Do not force
+	// the separate rectangle-clear decision: that removes the background
+	// fill. Faking the flag for the entire call also paints a black border.
+	bool IsArm64CallTo(const BYTE* site, const BYTE* target) noexcept
 	{
-		// ldrb w9,[x8,#0x1A]
-		0x09, 0x69, 0x40, 0x39,
-		// cbz w9, +0xC  (capture zero instead of one)
-		0x69, 0x00, 0x00, 0x34
-	};
-	UCHAR g_arm64ForcedHighContrast_BoolCapture_Replacement[]
+		// BL encodes a signed displacement in instructions from the call itself.
+		const auto displacement = (target - site) >> 2;
+		const auto expected = 0x94000000u | (static_cast<std::uint32_t>(displacement) & 0x03FFFFFFu);
+		return memcmp(site, &expected, sizeof(expected)) == 0;
+	}
+
+	const UCHAR* FindArm64HighContrastCapture(std::span<const std::uint32_t> instructions)
 	{
-		// ldrb w9,[x8,#0x1A]
-		0x09, 0x69, 0x40, 0x39,
-		// nop; fall through so the captured bool stays one
-		0x1F, 0x20, 0x03, 0xD5
-	};
+		const auto predicate = uDWM::g_versionInfo.build == os::build_w11_22h2 ?
+			static_cast<const BYTE*>(uDWM::Symbol_CDesktopManager_IsHighContrastMode.get()) : nullptr;
+		const UCHAR* match{};
+		for (size_t i = 1; i + 3 < instructions.size(); ++i)
+		{
+			// BL IsHighContrastMode; UXTB w8,w0, or LDRB w9,[x8,#flag].
+			// Both select exactly one of MOV wN,#1 / MOV wN,#0 via CBZ.
+			const auto source = instructions[i - 1];
+			const bool fromCall = source == 0x53001C08u && predicate && i >= 2 &&
+				IsArm64CallTo(reinterpret_cast<const BYTE*>(&instructions[i - 2]), predicate);
+			if (!fromCall && source != 0x39406909u)
+			{
+				continue;
+			}
+			const auto result = instructions[i + 1] & 31u;
+			if (instructions[i] != (0x34000060u | (source & 31u)) ||
+				instructions[i + 1] != (0x52800020u | result) ||
+				instructions[i + 2] != 0x14000002u ||
+				instructions[i + 3] != (0x52800000u | result))
+			{
+				continue;
+			}
+			FAIL_FAST_IF_FAILED_MSG(!match ? S_OK : E_UNEXPECTED, "The high-contrast capture is ambiguous");
+			match = reinterpret_cast<const UCHAR*>(&instructions[i]);
+		}
+		FAIL_FAST_IF_FAILED_MSG(match ? S_OK : E_NOINTERFACE, "The high-contrast capture was not found");
+		return match;
+	}
 	// x64 builds patch a second site, the inlined CTopLevelWindow::IsShadowNCAreaPart range
 	// test, so the forced high-contrast branch never takes the shadow-part path. ARM64 uDWM
 	// exports no symbol for that predicate, but UpdateWindowVisuals keeps the identical
@@ -252,7 +274,6 @@ namespace
 	// located by rebuilding the imm26 branch from the resolved callee address rather than
 	// scanning a byte pattern, so a recompiled uDWM fails the match instead of overwriting
 	// the wrong instruction.
-	constexpr std::uint32_t Arm64BlOpcode = 0x94000000u;
 	constexpr std::uint32_t Arm64MovW0True = 0x52800020u;  // mov w0, #1
 	constexpr std::uint32_t Arm64MovW0False = 0x52800000u; // mov w0, #0
 
@@ -266,10 +287,7 @@ namespace
 		const UCHAR* match = nullptr;
 		for (size_t offset = 0; offset + sizeof(std::uint32_t) <= searchLength; offset += sizeof(std::uint32_t))
 		{
-			// The AArch64 branch offset is measured from the branch instruction itself.
-			const auto displacement = static_cast<std::int64_t>(target - (code + offset)) >> 2;
-			const auto expected = Arm64BlOpcode | (static_cast<std::uint32_t>(displacement) & 0x03FFFFFFu);
-			if (memcmp(code + offset, &expected, sizeof(expected)) != 0)
+			if (!IsArm64CallTo(code + offset, target))
 			{
 				continue;
 			}
@@ -289,7 +307,7 @@ namespace
 		const auto visuals = static_cast<const UCHAR*>(
 			uDWM::Symbol_CTopLevelWindow_UpdateWindowVisuals.get()
 		);
-		constexpr size_t searchLength = 0x2000;
+		const auto searchLength = GlassInfra::GetArm64FunctionInstructions(visuals).size_bytes();
 
 		const struct
 		{
@@ -329,14 +347,6 @@ namespace
 		}
 	}
 
-	struct ForcedHighContrastPatchTemplate
-	{
-		const UCHAR* expected;
-		size_t expectedSize;
-		const UCHAR* replacement;
-		size_t replacementSize;
-	};
-
 	const UCHAR* FindUniqueInstructionSequence(
 		const UCHAR* code,
 		size_t searchLength,
@@ -346,7 +356,7 @@ namespace
 	)
 	{
 		const UCHAR* match = nullptr;
-		for (size_t offset = 0; offset + expectedSize <= searchLength; offset++)
+		for (size_t offset = 0; offset + expectedSize <= searchLength; offset += sizeof(std::uint32_t))
 		{
 			if (memcmp(code + offset, expected, expectedSize) != 0)
 			{
@@ -368,39 +378,19 @@ namespace
 		const auto visuals = static_cast<const UCHAR*>(
 			uDWM::Symbol_CTopLevelWindow_UpdateWindowVisuals_ForcedHighContrast.get()
 		);
-		constexpr size_t searchLength = 0x2000;
-
-		const ForcedHighContrastPatchTemplate templates[]
-		{
-			{
-				g_arm64ForcedHighContrast_BoolCapture_Instructions,
-				sizeof(g_arm64ForcedHighContrast_BoolCapture_Instructions),
-				g_arm64ForcedHighContrast_BoolCapture_Replacement,
-				sizeof(g_arm64ForcedHighContrast_BoolCapture_Replacement)
-			},
-		};
-
-		for (const auto& patchTemplate : templates)
-		{
-			const auto match = FindUniqueInstructionSequence(
-				visuals,
-				searchLength,
-				patchTemplate.expected,
-				patchTemplate.expectedSize,
-				"the forced high-contrast read"
-			);
-
-			auto& patch = g_arm64ForcedHighContrastPatches.emplace_back();
-			patch.Prepare(
-				const_cast<UCHAR*>(match),
-				std::vector<UCHAR>(patchTemplate.expected, patchTemplate.expected + patchTemplate.expectedSize),
-				std::vector<UCHAR>(patchTemplate.replacement, patchTemplate.replacement + patchTemplate.replacementSize)
-			);
-		}
+		const auto instructions = GlassInfra::GetArm64FunctionInstructions(visuals);
+		const auto capture = FindArm64HighContrastCapture(instructions);
+		constexpr std::uint32_t nop = 0xD503201Fu;
+		const auto replacement = reinterpret_cast<const UCHAR*>(&nop);
+		g_arm64ForcedHighContrastPatches.emplace_back().Prepare(
+			const_cast<UCHAR*>(capture),
+			std::vector<UCHAR>(capture, capture + sizeof(nop)),
+			std::vector<UCHAR>(replacement, replacement + sizeof(nop))
+		);
 
 		const auto shadowTest = FindUniqueInstructionSequence(
 			visuals,
-			searchLength,
+			instructions.size_bytes() - sizeof(std::uint32_t),
 			g_arm64ForcedHighContrast_ShadowPartTest_Instructions,
 			sizeof(g_arm64ForcedHighContrast_ShadowPartTest_Instructions),
 			"the forced high-contrast shadow-part test"
@@ -421,7 +411,7 @@ namespace
 		const auto signedOffset = (conditionalOffset & 0x40000) ? conditionalOffset - 0x80000 : conditionalOffset;
 		const auto forcedBranch = 0x14000000u | (static_cast<std::uint32_t>(signedOffset) & 0x03FFFFFFu);
 		FAIL_FAST_IF_FAILED_MSG(
-			((forcedBranch & 0x03FFFFFFu) - ((forcedBranch & 0x02000000u) ? 0x04000000 : 0)) == signedOffset
+			(static_cast<std::int32_t>(forcedBranch & 0x03FFFFFFu) - ((forcedBranch & 0x02000000u) ? 0x04000000 : 0)) == signedOffset
 				? S_OK
 				: E_UNEXPECTED,
 			"the forced high-contrast shadow-part branch does not keep its target"

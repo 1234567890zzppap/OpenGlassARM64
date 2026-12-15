@@ -455,6 +455,24 @@ void GlassInfra::Update(GlassEngine::UpdateType type)
 	}
 }
 
+#if defined(_M_ARM64)
+std::span<const std::uint32_t> GlassInfra::GetArm64FunctionInstructions(const BYTE* symbol) noexcept
+{
+	// The PDB supplies the entry. ARM64 .pdata (packed) or .xdata (full)
+	// supplies the extent in instructions, excluding adjacent functions.
+	const auto entry = reinterpret_cast<DWORD64>(symbol);
+	DWORD64 imageBase{};
+	const auto function = RtlLookupFunctionEntry(entry, &imageBase, nullptr);
+	if (!function || imageBase + function->BeginAddress != entry)
+	{
+		return {};
+	}
+	const size_t count = function->Flag ? function->FunctionLength :
+		reinterpret_cast<const IMAGE_ARM64_RUNTIME_FUNCTION_ENTRY_XDATA*>(imageBase + function->UnwindData)->FunctionLength;
+	return { reinterpret_cast<const std::uint32_t*>(symbol), count };
+}
+#endif
+
 void GlassInfra::Startup()
 {
 	if (!g_drawGeometryCommandType)
@@ -500,16 +518,12 @@ void GlassInfra::Startup()
 #if defined(_M_ARM64)
 	if (!g_drawGeometryCommandType)
 	{
-		// Same read as the x64 scan below, in the same 32-instruction (128-byte) window, but
-		// decoded from the AArch64 form instead of a byte pattern: the command type is the
-		// low word of the STP that stores it at command+4, and its value comes from the
-		// preceding MOVZ into that register. Verified on the 22631 ARM64 image, which reads
-		// 444 at DrawGeometry+0x5C, and on 26100.1 ARM64, which reads 417 there.
-		const auto instructions = reinterpret_cast<const std::uint32_t*>(
+		// The successful write can follow an out-of-line error return, as in
+		// 26100.1591. Decode the command ID from the store inside DrawGeometry.
+		const auto instructions = GetArm64FunctionInstructions(
 			static_cast<const BYTE*>(dwmcore::Symbol_CRenderDataBuilder_DrawGeometry.get())
 		);
-		constexpr std::uint32_t instructionCount = 32;
-		for (std::uint32_t index = 0; index < instructionCount && !g_drawGeometryCommandType; index++)
+		for (std::uint32_t index = 0; index < instructions.size() && !g_drawGeometryCommandType; index++)
 		{
 			// stp wT,wT2,[xN,#4]
 			const auto store = instructions[index];

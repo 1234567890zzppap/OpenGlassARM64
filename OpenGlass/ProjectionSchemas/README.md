@@ -60,9 +60,11 @@ differ from x64. The confirmed differences are:
   the native function exists again (verified at 26100.1 ARM64, RVA 0x133A8) and the map
   lookup becomes the published arm64 fallback, so ARM64 uses the same lookup path as
   x64 there, including its own empty-list sentinel.
-- Below 24H2 ARM64 reads the high-contrast flag inline inside
-  `CTopLevelWindow::UpdateWindowVisuals`, so the x64 call-site scan is replaced by a
-  byte-pattern patch anchored on that function
+- ARM64 22621 has two forms of the high-contrast capture inside
+  `CTopLevelWindow::UpdateWindowVisuals`: a call to the symbol-resolved
+  `CDesktopManager::IsHighContrastMode` followed by a low-byte extraction, or an
+  inline flag load. Both feed a branch selecting a constant one or zero. Locate
+  that decision within the unwind bounds of the resolved function
   (`CTopLevelWindow::UpdateWindowVisuals.forcedHighContrast`, arm64-only, optional).
   Only the read that captures the bool consumed by the later background and border code
   is forced; forcing the rectangle-clear read removes the background fill, and faking
@@ -84,8 +86,9 @@ differ from x64. The confirmed differences are:
 - The draw-geometry command type is read from `CRenderDataBuilder::DrawGeometry` on both
   platforms instead of being tabulated per build. x64 matches its
   `mov dword ptr [rdx+rcx+4], imm32` store; ARM64 decodes the `movz` feeding the
-  `stp wT,wT2,[xN,#4]` store, which reads 444 on 22631 and 417 on 26100.1. Both windows
-  are 128 bytes, so the neighbouring `DrawMesh2D` store stays out of reach.
+  `stp wT,wT2,[xN,#4]` store, which reads 444 on 22631 and 417 on 26100.1.
+  ARM64 uses the symbol entry and unwind length, not the x64 128-byte window:
+  26100.1591 places the store after an early return, beyond that window.
 - Before 26100.3624 the minimum occlusion-area decision is inlined in
   `COcclusionContext::PreSubgraph` on both platforms and each inventory suppresses only
   its below-threshold branch: x64 replaces the `comiss`/`jb` pair's branch, ARM64

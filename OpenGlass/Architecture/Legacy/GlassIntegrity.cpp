@@ -2017,51 +2017,61 @@ void GlassIntegrity::Startup()
 #if defined(_M_ARM64)
 	if (hasInlinedMinimumOcclusionAreaBranch)
 	{
-		// Same decision the x64 pattern above neutralises, decoded from the AArch64 form:
-		// the minimum occlusion-area field at 0x47C is compared with fcmpe, the following
-		// mov carries a constant true into the skip test, and the cbz after it is the branch
-		// that drops the subtree. Verified at 26100.1 ARM64: exactly one site, at
-		// PreSubgraph+0x11C0 (cbz w8,0x83370), reached from both the fcmpe fall-through and
-		// the b.lt block.
-		const auto instructions = reinterpret_cast<const std::uint32_t*>(
+		const auto instructions = GlassInfra::GetArm64FunctionInstructions(
 			static_cast<const BYTE*>(dwmcore::Symbol_COcclusionContext_PreSubgraph_26100_Pre_3624.get())
 		);
-		constexpr std::uint32_t windowInstructions = 0x2000 / sizeof(std::uint32_t);
+		const auto windowInstructions = instructions.size();
 		std::uint32_t siteIndex{};
 		std::uint32_t siteCount{};
-		for (std::uint32_t index = 0; index + Arm64MinimumOcclusionAreaSiteInstructions <= windowInstructions; index++)
+		for (std::uint32_t index = 1; index + Arm64MinimumOcclusionAreaSiteInstructions <= windowInstructions; index++)
 		{
 			const auto load = instructions[index];
 			const auto compare = instructions[index + 1];
 			const auto constantBranch = instructions[index + 2];
 			const auto constant = instructions[index + 3];
 			const auto skip = instructions[index + 4];
-			// ldr sN,[xM,#0x47C]
-			if ((load & 0xFFC00000u) != 0xBD400000u || ((load >> 10) & 0xFFFu) * 4u != 0x47Cu)
+			// The preceding TBNZ (visual flag bit 4) and the area CBZ must
+			// skip to the same block. Compare their PC-relative targets.
+			const auto flagSkip = instructions[index - 1];
+			const auto flagDelta = static_cast<std::int32_t>(flagSkip << 13) >> 18;
+			const auto skipDelta = static_cast<std::int32_t>(skip << 8) >> 13;
+			if ((flagSkip & 0xFFF80000u) != 0x37200000u || flagDelta != skipDelta + 5 ||
+				(load & 0xFFC00000u) != 0xBD400000u) // ldr sThreshold,[context,#imm]
 			{
 				continue;
 			}
-			// fcmpe sN,sM
-			if ((compare & 0xFFE0FC1Fu) != 0x1E202010u)
+			// fcmpe sArea,sThreshold; b.lt <small node>
+			if ((compare & 0xFFE0FC1Fu) != 0x1E202010u || ((compare >> 16) & 31u) != (load & 31u) ||
+				(constantBranch & 0xFF00001Fu) != 0x5400000Bu)
 			{
 				continue;
 			}
-			// b.lt +0x10
-			if (
-				(constantBranch & 0xFF000010u) != 0x54000000u ||
-				(constantBranch & 0xFu) != 0xBu ||
-				((constantBranch >> 5) & 0x7FFFFu) != 4u
-			)
+			// mov wD,#1; cbz wD,<skip>
+			const auto result = constant & 31u;
+			if (constant != (0x52800020u | result) || (skip & 0xFF00001Fu) != (0x34000000u | result))
 			{
 				continue;
 			}
-			// mov wD,#1
-			if ((constant & 0x7F800000u) != 0x52800000u || ((constant >> 5) & 0xFFFFu) != 1u)
+
+			// Both audited layouts branch forward. A negative imm19, interpreted
+			// as unsigned, is outside this window and rejected before indexing.
+			const auto smallNode = index + 2 + ((constantBranch >> 5) & 0x7FFFFu);
+			if (smallNode <= index + 4 || smallNode + 4 > windowInstructions)
 			{
 				continue;
 			}
-			// cbz wD,<skip>
-			if ((skip & 0x7F000000u) != 0x34000000u || (skip & 0x1Fu) != (constant & 0x1Fu))
+			// The exception flag is read from the same context as the area
+			// threshold. 26100.1 falls through to false; 26100.1591 jumps there.
+			const auto flagTest = instructions[smallNode + 1];
+			if ((instructions[smallNode] & 0xFFC003FFu) != (0x39400000u | (load & 0x3E0u) | result) ||
+				(flagTest & 0xFE00001Fu) != (0x34000000u | result))
+			{
+				continue;
+			}
+			const auto falseIndex = (flagTest & 0x01000000u) ? smallNode + 2 : smallNode + 1 + ((flagTest >> 5) & 0x7FFFFu);
+			// mov wD,#0; b <the same cbz wD,skip>
+			if (falseIndex + 2 > windowInstructions || instructions[falseIndex] != (0x52800000u | result) ||
+				instructions[falseIndex + 1] != (0x14000000u | ((index + 4 - (falseIndex + 1)) & 0x03FFFFFFu)))
 			{
 				continue;
 			}
@@ -2071,7 +2081,7 @@ void GlassIntegrity::Startup()
 		FAIL_FAST_IF_FAILED_MSG(siteCount ? S_OK : E_NOINTERFACE, "The inlined minimum occlusion-area branch was not found");
 		FAIL_FAST_IF_FAILED_MSG(siteCount == 1 ? S_OK : E_UNEXPECTED, "The inlined minimum occlusion-area branch is ambiguous");
 
-		const auto site = const_cast<std::uint32_t*>(instructions + siteIndex);
+		const auto site = const_cast<std::uint32_t*>(instructions.data() + siteIndex);
 		g_COcclusionContext_MinimumOcclusionAreaBranch_PatchLocation = reinterpret_cast<uint8_t*>(site);
 		const auto replaced = reinterpret_cast<const uint8_t*>(&Arm64NopInstruction);
 		g_COcclusionContext_MinimumOcclusionAreaBranch_Patch.Prepare(

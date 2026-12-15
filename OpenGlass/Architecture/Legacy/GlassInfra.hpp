@@ -11,6 +11,9 @@ namespace OpenGlass::GlassInfra
 	void Shutdown();
 	void Cleanup();
 
+#if defined(_M_ARM64)
+	std::span<const std::uint32_t> GetArm64FunctionInstructions(const BYTE* symbol) noexcept;
+#endif
 	bool IsDrawGeometryCommand(UINT commandType, const DWM::span<const BYTE>* resources) noexcept;
 
 	inline const uDWM::CTopLevelWindow* g_window{ nullptr };

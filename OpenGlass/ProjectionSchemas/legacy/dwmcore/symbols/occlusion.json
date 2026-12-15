@@ -529,11 +529,42 @@
               }
             }
           ]
+        },
+        {
+          "platform": "arm64",
+          "type": "bool (*)(COcclusionContext*, const D2D1_RECT_F&, D2D1_RECT_F*)",
+          "ranges": [
+            {
+              "symbol_names": [
+                "private: bool __cdecl COcclusionContext::PageInPixelsRectToDeviceRect(class TMilRect_<float,struct MilRectF,struct MilPointAndSizeF,struct RectUniqueness::NotNeeded> const & __ptr64,class TMilRect_<float,struct MilRectF,struct MilPointAndSizeF,struct RectUniqueness::NotNeeded> * __ptr64)const __ptr64",
+                "private: bool __cdecl COcclusionContext::PageInPixelsRectToDeviceRect(class TMilRect_<float,struct MilRectF,struct Mil3DRectF,struct MilPointAndSizeF,struct RectUniqueness::NotNeeded> const & __ptr64,class TMilRect_<float,struct MilRectF,struct Mil3DRectF,struct MilPointAndSizeF,struct RectUniqueness::NotNeeded> * __ptr64)const __ptr64",
+                "private: bool __cdecl COcclusionContext::PageInPixelsRectToDeviceRect(class TMilRect_<float,struct D2D_RECT_F,struct D3D_RECT_F,struct D2D_POINTANDSIZE_F,struct RectUniqueness::NotNeeded> const & __ptr64,class TMilRect_<float,struct D2D_RECT_F,struct D3D_RECT_F,struct D2D_POINTANDSIZE_F,struct RectUniqueness::NotNeeded> * __ptr64)const __ptr64"
+              ],
+              "min_inclusive": null,
+              "max_exclusive": {
+                "build": 26100,
+                "revision": 2161
+              }
+            },
+            {
+              "symbol_names": [
+                "private: bool __cdecl COcclusionContext::PageInPixelsRectToDeviceRect(class TMilRect_<float,struct D2D_RECT_F,struct D3D_RECT_F,struct D2D_POINTANDSIZE_F,struct RectUniqueness::NotNeeded> const & __ptr64,class TMilRect_<float,struct D2D_RECT_F,struct D3D_RECT_F,struct D2D_POINTANDSIZE_F,struct RectUniqueness::NotNeeded> * __ptr64)const __ptr64"
+              ],
+              "min_inclusive": {
+                "build": 26100,
+                "revision": 4484
+              },
+              "max_exclusive": {
+                "build": 28000,
+                "revision": 0
+              }
+            }
+          ]
         }
       ],
       "requirement": "required",
       "kind": "raw",
-      "notes": "At the first binding's right boundary both EndOverlayCandidateCollection and the NCEDR2 dirty-region implementations inline the same Transform2DBoundsHelper path. After the helper is emitted again, the 26100.3912-4483 CTreeDirty implementation uses it as the only stable call before the inlined 36-byte coverage scan, so the direct GetOptimizedRect detour expands the dirty rectangle there."
+      "notes": "At the first binding's right boundary both EndOverlayCandidateCollection and the NCEDR2 dirty-region implementations inline the same Transform2DBoundsHelper path. After the helper is emitted again, the 26100.3912-4483 CTreeDirty implementation uses it as the only stable call before the inlined 36-byte coverage scan, so the direct GetOptimizedRect detour expands the dirty rectangle there. That re-emission boundary is x64-specific. ARM64 paired PDBs still lack the helper at 26100.3912, 26100.4061 and 26100.4202. IsOccluded (RVA 0xBAE9C on the first two, 0xBC4DC on 4202) tests the flag at +0x494 and calls CMILMatrix::Transform2DBoundsHelper<0> with the matrix at +0x49C or uses the input unchanged, matching SetDeviceTransform and the typed COcclusionContext facade. The native helper resolves again at 26100.4484 (RVA 0xBC698). This raw detour target is conditional on IsCovered; never publish the local rectangle conversion as a native hook address."
     },
     {
       "name": "Symbol_COcclusionContext__COcclusionContext",
