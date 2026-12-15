@@ -41,7 +41,7 @@ runs:
         $toolchain = (msbuild OpenGlassGUI/OpenGlassGUI.vcxproj /nologo `
           /p:Configuration=$env:BUILD_CONFIGURATION /p:Platform=$env:BUILD_PLATFORM `
           /p:VcpkgEnableManifest=false `
-          -getProperty:MSBuildVersion,PlatformToolset,VCToolsVersion,VSInstallDir,WindowsSDK_IncludePath,WindowsSDK_LibraryPath_x64 |
+          -getProperty:MSBuildVersion,PlatformToolset,VCToolsVersion,VSInstallDir,WindowsSDK_IncludePath,WindowsSDK_LibraryPath_$env:BUILD_PLATFORM |
           Out-String | ConvertFrom-Json).Properties
         $installedIdentity = @(
           $identity

@@ -28,10 +28,8 @@ defaults:
 
 env:
   BUILD_CONFIGURATION: Release
-  BUILD_PLATFORM: x64
   VCPKG_ROOT: C:\vcpkg
   VCPKG_COMMIT: 617ef1c0c422737d117eda00a471ea1be5bad088
-  VCPKG_DEFAULT_TRIPLET: x64-windows-static
   VCPKG_FORCE_DOWNLOADED_BINARIES: "1"
   VCPKG_INSTALLED_DIR: ${{ github.workspace }}\vcpkg_installed
   VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}\.github\vcpkg-triplets
@@ -41,7 +39,18 @@ env:
 
 jobs:
   build:
-    name: build
+    name: build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x64
+            triplet: x64-windows-static
+          - platform: ARM64
+            triplet: arm64-windows-static
+    env:
+      BUILD_PLATFORM: ${{ matrix.platform }}
+      VCPKG_DEFAULT_TRIPLET: ${{ matrix.triplet }}
     runs-on: windows-2025-vs2026
     timeout-minutes: 60
     steps:
@@ -65,16 +74,17 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
               throw "OpenGlassProductVersion has an invalid format: $version"
           }
-          $artifactName = "v$version-unsigned"
-          $themeExtensionArtifactName = "v$version-theme-extension-unsigned"
+          $suffix = if ($env:BUILD_PLATFORM -eq 'ARM64') { '-ARM64' } else { '' }
+          $artifactName = "v$version$suffix-unsigned"
+          $themeExtensionArtifactName = "v$version$suffix-theme-extension-unsigned"
           "version=$version" >> $env:GITHUB_OUTPUT
           "artifact_name=$artifactName" >> $env:GITHUB_OUTPUT
           "theme_extension_artifact_name=$themeExtensionArtifactName" >> $env:GITHUB_OUTPUT
           @"
-          ## OpenGlass CI
+          ## OpenGlass CI ($env:BUILD_PLATFORM)
 
           - Version: ``$version``
-          - Installer artifact (when enabled): ``$artifactName``
+          - Build artifact (x64 installer when enabled, ARM64 binaries and symbols): ``$artifactName``
           - Theme extension artifact: ``$themeExtensionArtifactName``
           - Signing: unsigned build
           "@ >> $env:GITHUB_STEP_SUMMARY
@@ -113,11 +123,22 @@ jobs:
               "$buildRoot\common\OpenGlassTests.exe",
               "$buildRoot\common\OpenGlassRenderTest.exe"
           )
+          $machine = if ($env:BUILD_PLATFORM -eq 'ARM64') { 0xAA64 } else { 0x8664 }
           foreach ($path in $expected) {
               $item = Get-Item -LiteralPath $path -ErrorAction Stop
               if ($item.Length -eq 0) {
                   throw "Build output is empty: $path"
               }
+              if ($item.Extension -eq '.pdb') { continue }
+              $reader = [IO.BinaryReader]::new($item.OpenRead())
+              try {
+                  $reader.BaseStream.Position = 0x3C
+                  $reader.BaseStream.Position = $reader.ReadUInt32()
+                  if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $machine) {
+                      throw "Expected a $env:BUILD_PLATFORM PE image: $path"
+                  }
+              }
+              finally { $reader.Dispose() }
           }
 
           $extension = "$buildRoot\common\OpenGlassThemeExtension.dll"
@@ -126,9 +147,31 @@ jobs:
               throw "Expected an unsigned theme extension, but $extension has signature status $($signature.Status)."
           }
 
+      # The existing Inno Setup project stages x64 files only. Publish native
+      # ARM64 files directly, keeping the two OpenGlass.dll paths distinct.
+      - name: Stage ARM64 binaries and symbols
+        if: matrix.platform == 'ARM64'
+        run: |
+          $buildRoot = "Build\$env:BUILD_PLATFORM\$env:BUILD_CONFIGURATION"
+          $stage = Join-Path $env:RUNNER_TEMP 'OpenGlass-ARM64'
+          foreach ($folder in 'legacy', 'milcomp', 'common') {
+              $destination = if ($folder -eq 'common') { $stage } else { Join-Path $stage $folder }
+              New-Item -ItemType Directory -Force -Path $destination | Out-Null
+              $files = if ($folder -eq 'common') {
+                  'OpenGlassHost.exe', 'OpenGlassHost.pdb', 'OpenGlassGUI.exe', 'OpenGlassGUI.pdb'
+              } else {
+                  'OpenGlass.dll', 'OpenGlass.pdb'
+              }
+              foreach ($file in $files) {
+                  $item = Get-Item -LiteralPath "$buildRoot\$folder\$file" -ErrorAction Stop
+                  if (!$item.Length) { throw "Empty file: $item" }
+                  Copy-Item -LiteralPath $item.FullName -Destination $destination -ErrorAction Stop
+              }
+          }
+
       - name: Locate packaging tools
         id: packaging_tools
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.package_artifacts == true)
+        if: matrix.platform == 'x64' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.package_artifacts == true))
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
@@ -251,6 +294,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload ARM64 binaries and symbols
+        if: matrix.platform == 'ARM64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.version.outputs.artifact_name }}
+          path: ${{ runner.temp }}/OpenGlass-ARM64/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload unsigned packages
         if: steps.packaging_tools.outputs.iscc != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -267,7 +319,7 @@ jobs:
         if: failure() && hashFiles('MSBuild_Logs/build.binlog') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: msbuild-build-${{ github.run_id }}
+          name: msbuild-build-${{ matrix.platform }}-${{ github.run_id }}
           path: MSBuild_Logs/build.binlog
           if-no-files-found: ignore
           retention-days: 7
