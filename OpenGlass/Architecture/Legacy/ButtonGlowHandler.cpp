@@ -46,7 +46,6 @@ namespace OpenGlass::ButtonGlowHandler
 
 	std::unordered_map<uDWM::CAtlasButton*, ButtonGlowType> g_atlasGlowMap{};
 	std::unordered_map<uDWM::CButton*, ButtonGlowType> g_buttonGlowMap{};
-	uDWM::CButton* g_currentHotButton{ nullptr };
 	GlowBitmap g_glowMinMax{};
 	GlowBitmap g_glowClose{};
 
@@ -395,63 +394,49 @@ HRESULT ButtonGlowHandler::MyCButton_RedrawVisual(uDWM::CButton* This)
 {
 	const auto hr = g_CButton_RedrawVisual_Org(This);
 
-	const auto newState = *This->GetVisualState();
-	auto* firstImage = *This->GetFirstAtlasImage();
-
-	if (g_buttonGlowMap.count(This))
+	if (FAILED(hr) || !g_buttonGlowMap.count(This))
 	{
-		ButtonGlowType glowType = ButtonGlowType::None;
-		if (newState >= 1 && newState <= 2)
-		{
-			glowType = GetButtonGlowType(This);
-			auto* glow = GetGlowBitmap(glowType);
-			if (!glow || !glow->bitmap)
-			{
-				glowType = ButtonGlowType::None;
-			}
-		}
+		return hr;
+	}
 
-		if (firstImage)
+	const auto newState = *This->GetVisualState();
+	ButtonGlowType glowType = ButtonGlowType::None;
+	if (newState >= 1 && newState <= 2)
+	{
+		glowType = GetButtonGlowType(This);
+		auto* glow = GetGlowBitmap(glowType);
+		if (!glow || !glow->bitmap)
 		{
-			SetGlowImage(firstImage, glowType);
-		}
-
-		if (glowType == ButtonGlowType::None)
-		{
-			auto* secondImage = *This->GetSecondAtlasImage();
-			if (secondImage)
-			{
-				SetGlowImage(secondImage, ButtonGlowType::None);
-			}
-		}
-
-		if (glowType != ButtonGlowType::None)
-		{
-			g_currentHotButton = This;
-		}
-		else if (g_currentHotButton == This)
-		{
-			g_currentHotButton = nullptr;
+			glowType = ButtonGlowType::None;
 		}
 	}
 
-	if (g_currentHotButton)
+	if (auto* firstImage = *This->GetFirstAtlasImage())
 	{
-		auto* hotImage = *g_currentHotButton->GetFirstAtlasImage();
-		if (hotImage)
+		SetGlowImage(firstImage, glowType);
+	}
+	if (glowType == ButtonGlowType::None)
+	{
+		if (auto* secondImage = *This->GetSecondAtlasImage())
 		{
-			auto* parent = hotImage->GetParent();
-			if (parent)
+			SetGlowImage(secondImage, ButtonGlowType::None);
+		}
+		return hr;
+	}
+
+	// A window can disappear while its button is hot, without a final cold
+	// redraw. Never dereference a button retained from a previous callback.
+	if (auto* hotImage = *This->GetFirstAtlasImage())
+	{
+		if (auto* parent = hotImage->GetParent())
+		{
+			if (uDWM::g_versionInfo.build >= os::build_w11_24h2 || parent != This)
 			{
-				if (uDWM::g_versionInfo.build >= os::build_w11_24h2 || parent != g_currentHotButton)
-				{
-					// The parent is a CAtlasedRectsVisual; reorder its atlas image array.
-					MoveAtlasImageToEnd(parent, hotImage);
-				}
-				else
-				{
-					g_currentHotButton->MoveToFront(false);
-				}
+				MoveAtlasImageToEnd(parent, hotImage);
+			}
+			else
+			{
+				This->MoveToFront(false);
 			}
 		}
 	}

@@ -1,0 +1,22 @@
+{
+  "layouts": [
+    {
+      "name": "CVisual_Clip",
+      "id": "CVisual.Clip",
+      "kind": "field",
+      "type": "CGeometry*",
+      "cases": [
+        {
+          "platform": "arm64",
+          "ranges": [
+            {
+              "offset": 240,
+              "otherwise": true
+            }
+          ]
+        }
+      ],
+      "notes": "ARM64 28000.1450 inlines GetClipNoRef. CVisual::SetClip compares the old pointer, unregisters it and stores the incoming geometry in this slot. CVisual::~CVisual unregisters and clears the same slot; CalcRootBounds consumes it. The x64 28000.1 getter returns a borrowed pointer without AddRef."
+    }
+  ]
+}

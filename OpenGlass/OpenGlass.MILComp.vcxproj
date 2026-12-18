@@ -140,7 +140,7 @@
     <None Include="ProjectionSchemas\milcomp\udwm\layouts\CVisual.json" />
     <None Include="ProjectionSchemas\milcomp\udwm\layouts\CVisualProxy.json" />
     <None Include="ProjectionSchemas\milcomp\udwm\layouts\CWindowData.json" />
-    <None Include="ProjectionSchemas\milcomp\udwm\layouts\CWindowList.json" />
+    <None Include="ProjectionSchemas\milcomp\dwmcore\layouts\CVisual.json" />
     <None Include="ProjectionSchemas\milcomp\udwm\layouts\IText.json" />
     <None Include="SymbolCatalogs\milcomp\index.json" />
     <None Include="SymbolCatalogs\milcomp\udwm\28000.json" />

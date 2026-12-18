@@ -5,7 +5,7 @@
       "id": "CWindowList::GetWindowListForDesktop",
       "bindings": [
         {
-          "platform": "x64",
+          "platform": null,
           "target": "&CWindowList::GetWindowListForDesktop",
           "ranges": [
             {
@@ -19,29 +19,8 @@
         }
       ],
       "requirement": "required",
-      "kind": "projected_function"
-    },
-    {
-      "name": "Symbol_CWindowList_DesktopWindowListMap_FindElement",
-      "id": "CWindowList::DesktopWindowListMap.FindElement",
-      "bindings": [
-        {
-          "platform": "arm64",
-          "type": "DESKTOP_WINDOWLIST_MAP_ENTRY* (*)(DesktopWindowListMap*, ULONG_PTR)",
-          "ranges": [
-            {
-              "symbol_names": [
-                "public: struct CWindowList::DESKTOP_WINDOWLIST_MAP_ENTRY * __ptr64 __cdecl CGenericTableMap<unsigned __int64,struct CWindowList::DESKTOP_WINDOWLIST_MAP_ENTRY>::FindElement(unsigned __int64) __ptr64"
-              ],
-              "min_inclusive": null,
-              "max_exclusive": null
-            }
-          ]
-        }
-      ],
-      "requirement": "required",
-      "kind": "raw",
-      "notes": "ARM64 uDWM exposes CWindowList::GetWindowListForDesktop only as inlined copies; this desktop-map lookup is the equivalent entry point. Verified on 22631 ARM64 from CWindowList::StyleChange: the map sits at CWindowList+sizeof(PVOID) and the list head at entry+10*sizeof(PVOID)."
+      "kind": "projected_function",
+      "notes": "ARM64 28000.1450 exposes the native desktop lookup with its own EmptyList sentinel. Use it rather than the older inlined map reconstruction or GetWindowListForDesktopCanFail."
     },
     {
       "name": "Symbol_CCompositor_ForceRender",
@@ -111,7 +90,7 @@
       "id": "CDesktopManager::IsHighContrastMode",
       "bindings": [
         {
-          "platform": "x64",
+          "platform": null,
           "type": "CDesktopManager_IsHighContrastMode_t",
           "ranges": [
             {

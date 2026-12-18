@@ -34,7 +34,11 @@ namespace OpenGlass::dwmcore
 	{
 		inline CGeometry* GetClipNoRef() const
 		{
+#if defined(_M_ARM64)
+			return CVisual_Clip.read(this);
+#else
 			OPENGLASS_MUSTTAIL return Projection::Invoke<&CVisual::GetClipNoRef>(this);
+#endif
 		}
 	};
 	struct CSpriteVisual : CVisual
@@ -389,7 +393,11 @@ namespace OpenGlass::dwmcore
 
 	using CVisual_SetClip_t = void(*)(CVisual*, CGeometry*);
 	using CVisual_CollectOcclusion_t = HRESULT(*)(CVisual*, COcclusionContext*, COcclusionInfo*);
+#if defined(_M_ARM64)
+	using CSpriteVisual_DeletingDestructor_t = void*(*)(CSpriteVisual*, unsigned int);
+#else
 	using CSpriteVisual_Destructor_t = void(*)(CSpriteVisual*);
+#endif
 	using CShape_AllowsOcclusion_t = bool(*)(CShape*);
 	using CGeometry_Destructor_t = void(*)(CGeometry*);
 	using CCombinedGeometry_ProcessUpdate_t = HRESULT(*)(CCombinedGeometry*, CResourceTable*, const DWM::MILCMD_COMBINEDGEOMETRY*);

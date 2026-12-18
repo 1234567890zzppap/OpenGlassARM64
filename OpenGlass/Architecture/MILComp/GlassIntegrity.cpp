@@ -1,10 +1,12 @@
 #include "pch.h"
+#include <bit>
 #include "HookHelper.hpp"
 #include "uDwmProjection.hpp"
 #include "dwmcoreProjection.hpp"
 #include "Shared.hpp"
 #include "GlassKernel.hpp"
 #include "GlassIntegrity.hpp"
+#include "GlassInfra.hpp"
 #include "GlassSafetyZoneLayer.hpp"
 #include "GlassRenderTarget.hpp"
 #include "GlassCoverageSet.hpp"
@@ -44,7 +46,11 @@ namespace OpenGlass::GlassIntegrity
 		dwmcore::CVisual* This,
 		dwmcore::CGeometry* geometry
 	);
+#if defined(_M_ARM64)
+	void* MyCSpriteVisual_DeletingDestructor(dwmcore::CSpriteVisual* This, unsigned int flags);
+#else
 	void MyCSpriteVisual_Destructor(dwmcore::CSpriteVisual* This);
+#endif
 	bool MyCShape_AllowsOcclusion(dwmcore::CShape* This);
 	HRESULT MyCGeometry_GetShapeData(
 		dwmcore::CGeometry* This,
@@ -107,7 +113,11 @@ namespace OpenGlass::GlassIntegrity
 
 	Projection::Detour<dwmcore::Symbol_CCombinedGeometry_ProcessUpdate, &MyCCombinedGeometry_ProcessUpdate> g_CCombinedGeometry_ProcessUpdate_Org{};
 	Projection::Detour<dwmcore::Symbol_CVisual_SetClip, &MyCVisual_SetClip> g_CVisual_SetClip_Org{};
+#if defined(_M_ARM64)
+	Projection::Detour<dwmcore::Symbol_CSpriteVisual_DeletingDestructor, &MyCSpriteVisual_DeletingDestructor> g_CSpriteVisual_Destructor_Org{};
+#else
 	Projection::Detour<dwmcore::Symbol_CSpriteVisual_CSpriteVisual, &MyCSpriteVisual_Destructor> g_CSpriteVisual_Destructor_Org{};
+#endif
 	Projection::Detour<dwmcore::Symbol_CShape_AllowsOcclusion, &MyCShape_AllowsOcclusion> g_CShape_AllowsOcclusion_Org{};
 	Projection::Detour<dwmcore::Symbol_CGeometry_GetShapeData, &MyCGeometry_GetShapeData> g_CGeometry_GetShapeData_Org{};
 	Projection::Detour<dwmcore::Symbol_CGeometry_CGeometry, &MyCGeometry_Destructor> g_CGeometry_Destructor_Org{};
@@ -124,6 +134,139 @@ namespace OpenGlass::GlassIntegrity
 	Projection::Detour<dwmcore::Symbol_CTreeDirty_GetOptimizedRect, &MyCTreeDirty_GetOptimizedRect> g_CTreeDirty_GetOptimizedRect_Org{};
 	Projection::Detour<dwmcore::Symbol_CDrawingContext_DrawVisualTree, &MyCDrawingContext_DrawVisualTree> g_CDrawingContext_DrawVisualTree_Org{};
 
+#if defined(_M_ARM64)
+	// The base-case fast paths in clip checking and visual collection
+	// bypass our detours. Reuse the native virtual path, including overrides
+	// and CFG, instead of changing the meaning of IsAxisAlignedRectangle.
+	const uint32_t* FindVirtualDispatchBranch(std::span<const uint32_t> words, uintptr_t baseMethod)
+	{
+		const uint32_t* match{};
+		for (size_t i = 4; i < words.size(); ++i)
+		{
+			// LDR xMethod,[xVtable,#slot]; ADRP/ADD xBase; CMP xMethod,xBase; B.NE.
+			const auto load = words[i - 4];
+			const auto page = words[i - 3];
+			const auto add = words[i - 2];
+			const auto compare = words[i - 1];
+			const auto skip = words[i];
+			if ((load & 0xFFC00000u) != 0xF9400000u || ((compare >> 5) & 31u) != (load & 31u) ||
+				(page & 0x9F000000u) != 0x90000000u ||
+				(add & 0xFFC00000u) != 0x91000000u || ((add >> 5) & 31u) != (page & 31u) ||
+				(compare & 0xFFE0FC1Fu) != 0xEB00001Fu || ((compare >> 16) & 31u) != (add & 31u) ||
+				(skip & 0xFF00001Fu) != 0x54000001u)
+			{
+				continue;
+			}
+			const auto pageImm = (((page >> 5) & 0x7FFFFu) << 2) | ((page >> 29) & 3u);
+			const auto pages = static_cast<int32_t>(pageImm << 11) >> 11;
+			const auto pcPage = reinterpret_cast<uintptr_t>(&words[i - 3]) & ~uintptr_t{ 0xFFF };
+			const auto target = pcPage + static_cast<intptr_t>(pages) * 4096 + ((add >> 10) & 0xFFFu);
+			const auto delta = static_cast<int32_t>(skip << 8) >> 13;
+			if (target != baseMethod || delta <= 1 || static_cast<size_t>(delta) >= words.size() - i)
+			{
+				continue;
+			}
+			FAIL_FAST_IF_FAILED_MSG(!match ? S_OK : E_UNEXPECTED, "Ambiguous occlusion dispatch for %p", reinterpret_cast<void*>(baseMethod));
+			match = &words[i];
+		}
+		FAIL_FAST_IF_FAILED_MSG(match ? S_OK : E_NOINTERFACE, "Missing occlusion dispatch for %p", reinterpret_cast<void*>(baseMethod));
+		return match;
+	}
+
+	// ARM64 28000.2605+ uses the same literal in two feature paths and
+	// again when writing the node flag. Zero only these local scalar loads.
+	using CutoffLoads = std::array<const uint32_t*, 3>;
+	CutoffLoads FindOcclusionCutoffLoads(std::span<const uint32_t> words)
+	{
+		CutoffLoads loads{};
+		size_t count{};
+		for (size_t i = 0; i < words.size(); ++i)
+		{
+			const auto op = words[i];
+			if ((op >> 24) != 0x1Cu)
+			{
+				continue;
+			}
+			const auto literal = static_cast<ptrdiff_t>(i) + (static_cast<int32_t>(op << 8) >> 13);
+			if (literal < 0 || static_cast<size_t>(literal) >= words.size() || words[literal] != std::bit_cast<uint32_t>(75000.f))
+			{
+				continue;
+			}
+			FAIL_FAST_IF_FAILED_MSG(count < loads.size() ? S_OK : E_UNEXPECTED, "Ambiguous occlusion cutoff loads");
+			loads[count++] = &words[i];
+		}
+		if (count == 1)
+		{
+			return {}; // Original single-branch form, validated separately.
+		}
+		FAIL_FAST_IF_FAILED_MSG(count == loads.size() && words.data() + words.size() - loads.back() >= 5 ? S_OK : E_NOINTERFACE, "Incomplete occlusion cutoff sequence");
+		const auto first = loads[0];
+		const auto second = loads[1];
+		const auto final = loads[2];
+		const auto compares = [](const uint32_t* load, uint32_t op)
+		{
+			return (op & 0xFFE0FC1Fu) == 0x1E202010u && ((op >> 16) & 31u) == (*load & 31u) && ((op >> 5) & 31u) != (*load & 31u);
+		};
+		// FCMPE/B.GE; FCMPE/B.LT with complementary STRB stores;
+		// MOV true; FCMPE/CSET GE; STRB into that same flag.
+		const auto smallNodeDelta = static_cast<int32_t>(second[2] << 8) >> 13;
+		FAIL_FAST_IF_FAILED_MSG(
+			second - first >= 3 && final - second >= 5 &&
+			compares(first, first[1]) && (first[2] & 0xFF00001Fu) == 0x5400000Au &&
+			compares(second, second[1]) && (second[2] & 0xFF00001Fu) == 0x5400000Bu &&
+			(second[3] & 0x7FFFFFE0u) == 0x52800020u && (second[4] & 0xFFC0001Fu) == (0x39000000u | (second[3] & 31u)) &&
+			smallNodeDelta > 2 && smallNodeDelta < final - second - 2 && second[2 + smallNodeDelta] == (second[4] | 31u) &&
+			(final[1] & 0x7FFFFFE0u) == 0x52800020u && compares(final, final[2]) &&
+			(final[3] & 0xFFFFFFE0u) == 0x1A9FB7E0u && final[4] == ((second[4] & ~31u) | (final[3] & 31u))
+				? S_OK : E_NOINTERFACE, "Unexpected occlusion cutoff consumers"
+		);
+		return loads;
+	}
+
+	const uint32_t* FindMinimumOcclusionAreaBranch(std::span<const uint32_t> words)
+	{
+		const uint32_t* match{};
+		for (size_t i = 0; i + 3 < words.size(); ++i)
+		{
+			// LDR sCutoff, literal; FCMPE sArea, sCutoff; B.LT smallNode.
+			const auto load = words[i];
+			const auto compare = words[i + 1];
+			const auto branch = words[i + 2];
+			if ((load & 0xFF000000u) != 0x1C000000u ||
+				(compare & 0xFFE0FC1Fu) != 0x1E202010u ||
+				((compare >> 16) & 31u) != (load & 31u) ||
+				((compare >> 5) & 31u) == (load & 31u) ||
+				(branch & 0xFF00001Fu) != 0x5400000Bu)
+			{
+				continue;
+			}
+
+			// Both literal LDR and B.cond encode a signed imm19 in words.
+			const auto delta = [](uint32_t op) { return static_cast<int32_t>(op << 8) >> 13; };
+			const auto literal = static_cast<ptrdiff_t>(i) + delta(load);
+			const auto smallNode = static_cast<ptrdiff_t>(i + 2) + delta(branch);
+			if (literal < 0 || static_cast<size_t>(literal) >= words.size() ||
+				smallNode < 0 || static_cast<size_t>(smallNode) >= words.size() ||
+				words[literal] != std::bit_cast<uint32_t>(75000.f))
+			{
+				continue;
+			}
+
+			// The two paths set and clear the same collection flag. Preserve
+			// the visual flag checks before the comparison and the true store.
+			const auto store = words[i + 3];
+			if ((store & 0xFFC00000u) != 0x39000000u || (store & 31u) == 31u ||
+				words[smallNode] != (store | 31u))
+			{
+				continue;
+			}
+			FAIL_FAST_IF_FAILED_MSG(!match ? S_OK : E_UNEXPECTED, "The inlined minimum occlusion-area branch is ambiguous");
+			match = &words[i + 2];
+		}
+		FAIL_FAST_IF_FAILED_MSG(match ? S_OK : E_NOINTERFACE, "The inlined minimum occlusion-area branch was not found");
+		return match;
+	}
+#else
 	uint16_t g_COcclusionContext_MinimumOcclusionAreaBranch_DirectCutoff_Instructions[] =
 	{
 		// comiss xmmN, dword ptr [rip + minimum_occlusion_area]
@@ -160,8 +303,10 @@ namespace OpenGlass::GlassIntegrity
 		// nop
 		0x90
 	};
-	std::array<HookHelper::InstructionPatch, 2> g_COcclusionContext_MinimumOcclusionArea_Patches{};
-	size_t g_COcclusionContext_MinimumOcclusionArea_PatchCount{};
+#endif
+	// ARM64: up to three cutoff loads and two devirtualized calls. x64: two loads.
+	std::array<HookHelper::InstructionPatch, 5> g_COcclusionContext_OcclusionPatches{};
+	size_t g_COcclusionContext_OcclusionPatchCount{};
 
 	Util::ObjectPool<dwmcore::CD2DContext*, CGlassSafetyZoneLayer> g_safetyZonePool{};
 
@@ -466,11 +611,19 @@ void GlassIntegrity::MyCVisual_SetClip(
 	return g_CVisual_SetClip_Org(This, geometry);
 }
 
+#if defined(_M_ARM64)
+void* GlassIntegrity::MyCSpriteVisual_DeletingDestructor(dwmcore::CSpriteVisual* This, unsigned int flags)
+{
+	g_glassVisualSet.erase(This);
+	return g_CSpriteVisual_Destructor_Org(This, flags);
+}
+#else
 void GlassIntegrity::MyCSpriteVisual_Destructor(dwmcore::CSpriteVisual* This)
 {
 	g_glassVisualSet.erase(This);
 	return g_CSpriteVisual_Destructor_Org(This);
 }
+#endif
 
 bool GlassIntegrity::MyCShape_AllowsOcclusion(dwmcore::CShape* This)
 {
@@ -919,6 +1072,7 @@ void GlassIntegrity::Startup()
 	const auto preSubgraph = reinterpret_cast<const uint8_t*>(
 		dwmcore::Symbol_COcclusionContext_PreSubgraph.get()
 	);
+#if !defined(_M_ARM64)
 	const std::span searchRange{ preSubgraph, 0x2000 };
 	const auto directCutoffMatch = HookHelper::FindPattern(
 		searchRange,
@@ -954,28 +1108,58 @@ void GlassIntegrity::Startup()
 
 	int32_t cutoffDisplacement{};
 	const uint8_t* cutoffAddress{};
+#endif
 	FAIL_FAST_IF_FAILED_MSG(
-		g_COcclusionContext_MinimumOcclusionArea_PatchCount == 0 ? S_OK : E_UNEXPECTED,
-		"Minimum occlusion-area patches were already prepared"
+		g_COcclusionContext_OcclusionPatchCount == 0 ? S_OK : E_UNEXPECTED,
+		"Occlusion patches were already prepared"
 	);
 	const auto preparePatch = [](uint8_t* location, std::span<const uint8_t> patchedInstructions)
 	{
 		FAIL_FAST_IF_FAILED_MSG(
-			g_COcclusionContext_MinimumOcclusionArea_PatchCount < g_COcclusionContext_MinimumOcclusionArea_Patches.size() ? S_OK : E_UNEXPECTED,
-			"Too many minimum occlusion-area patches"
+			g_COcclusionContext_OcclusionPatchCount < g_COcclusionContext_OcclusionPatches.size() ? S_OK : E_UNEXPECTED,
+			"Too many occlusion patches"
 		);
-		const auto patchIndex = g_COcclusionContext_MinimumOcclusionArea_PatchCount++;
-		auto& patch = g_COcclusionContext_MinimumOcclusionArea_Patches[patchIndex];
+		const auto patchIndex = g_COcclusionContext_OcclusionPatchCount++;
+		auto& patch = g_COcclusionContext_OcclusionPatches[patchIndex];
 		std::array<uint8_t, 8> originalInstructions{};
 		FAIL_FAST_IF_FAILED_MSG(
 			patchedInstructions.size() <= originalInstructions.size() ? S_OK : E_INVALIDARG,
-			"Minimum occlusion-area patch is too large"
+			"Occlusion patch is too large"
 		);
 		const auto original = std::span{ originalInstructions }.first(patchedInstructions.size());
 		memcpy(original.data(), location, original.size());
 		patch.Prepare(location, original, patchedInstructions);
 		HookHelper::GetCurrentHookTransaction().Apply(patch);
 	};
+#if defined(_M_ARM64)
+	const auto words = GlassInfra::GetArm64FunctionInstructions(preSubgraph);
+	if (const auto loads = FindOcclusionCutoffLoads(words); loads.front())
+	{
+		for (const auto load : loads)
+		{
+			const auto zero = 0x1E2703E0u | (*load & 31u); // FMOV Sd, WZR
+			preparePatch(reinterpret_cast<uint8_t*>(const_cast<uint32_t*>(load)), std::bit_cast<std::array<uint8_t, 4>>(zero));
+		}
+	}
+	else
+	{
+		const auto branch = FindMinimumOcclusionAreaBranch(words);
+		constexpr auto nop = std::bit_cast<std::array<uint8_t, 4>>(0xD503201Fu);
+		preparePatch(reinterpret_cast<uint8_t*>(const_cast<uint32_t*>(branch)), nop);
+	}
+
+	const auto restoreVirtualDispatch = [&preparePatch](const BYTE* caller, auto baseMethod)
+	{
+		const auto site = FindVirtualDispatchBranch(
+			GlassInfra::GetArm64FunctionInstructions(caller), reinterpret_cast<uintptr_t>(baseMethod)
+		);
+		// B.NE -> B to the same validated forward target. Neither changes NZCV.
+		const auto jump = 0x14000000u | ((*site >> 5) & 0x7FFFFu);
+		preparePatch(reinterpret_cast<uint8_t*>(const_cast<uint32_t*>(site)), std::bit_cast<std::array<uint8_t, 4>>(jump));
+	};
+	restoreVirtualDispatch(dwmcore::Symbol_COcclusionContext_CheckClipAllowsOcclusion.get(), dwmcore::Symbol_CShape_AllowsOcclusion.get());
+	restoreVirtualDispatch(dwmcore::Symbol_COcclusionContext_VisualCollectionDispatch.get(), dwmcore::Symbol_CVisual_CollectOcclusion.get());
+#else
 	if (directCutoffMatch)
 	{
 		FAIL_FAST_IF_FAILED_MSG(
@@ -1057,6 +1241,7 @@ void GlassIntegrity::Startup()
 	float cutoff{};
 	memcpy(&cutoff, cutoffAddress, sizeof(cutoff));
 	FAIL_FAST_IF_FAILED_MSG(cutoff == 75000.f ? S_OK : E_UNEXPECTED, "The minimum occlusion-area cutoff is unexpected");
+#endif
 
 	if (!g_CColorBrush_AddOcclusionInformation_Org)
 	{
@@ -1096,9 +1281,9 @@ void GlassIntegrity::Startup()
 
 void GlassIntegrity::Shutdown()
 {
-	for (size_t i = 0; i < g_COcclusionContext_MinimumOcclusionArea_PatchCount; ++i)
+	for (size_t i = 0; i < g_COcclusionContext_OcclusionPatchCount; ++i)
 	{
-		HookHelper::GetCurrentHookTransaction().Apply(g_COcclusionContext_MinimumOcclusionArea_Patches[i]);
+		HookHelper::GetCurrentHookTransaction().Apply(g_COcclusionContext_OcclusionPatches[i]);
 	}
 
 	HookHelper::ApplyInlineHooks(
@@ -1134,7 +1319,7 @@ void GlassIntegrity::Shutdown()
 
 void GlassIntegrity::Cleanup()
 {
-	g_COcclusionContext_MinimumOcclusionArea_PatchCount = 0;
+	g_COcclusionContext_OcclusionPatchCount = 0;
 	g_lastCollectedOcclusionRectangle = {};
 	CArrayBasedGlassCoverageSet::RemoveAll();
 	g_glassVisualSet.clear();

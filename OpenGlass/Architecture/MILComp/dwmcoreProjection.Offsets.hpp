@@ -11,6 +11,7 @@ namespace OpenGlass::dwmcore
 	struct CColorBrush;
 	struct CDrawListCache;
 	struct CDrawingContext;
+	struct CGeometry;
 	struct CMatrixStack;
 	struct CMILMatrix;
 	struct COcclusionContext;

@@ -68,7 +68,7 @@
       "id": "CTopLevelWindow::IsShadowNCAreaPart",
       "bindings": [
         {
-          "platform": "x64",
+          "platform": null,
           "type": "CTopLevelWindow_IsShadowNCAreaPart_t",
           "ranges": [
             {

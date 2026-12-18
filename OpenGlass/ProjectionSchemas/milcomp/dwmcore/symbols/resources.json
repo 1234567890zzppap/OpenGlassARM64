@@ -26,7 +26,7 @@
       "id": "CVisual::GetClipNoRef",
       "bindings": [
         {
-          "platform": null,
+          "platform": "x64",
           "target": "&CVisual::GetClipNoRef",
           "ranges": [
             {
@@ -111,7 +111,7 @@
       "id": "CSpriteVisual::~CSpriteVisual",
       "bindings": [
         {
-          "platform": null,
+          "platform": "x64",
           "type": "CSpriteVisual_Destructor_t",
           "ranges": [
             {
@@ -127,6 +127,29 @@
       "requirement": "required",
       "kind": "raw",
       "notes": "Select the complete-object destructor compatible with the detour signature; do not substitute a deleting destructor with the same base name."
+    },
+    {
+      "name": "Symbol_CSpriteVisual_DeletingDestructor",
+      "id": "CSpriteVisual::DeletingDestructor",
+      "bindings": [
+        {
+          "platform": "arm64",
+          "type": "CSpriteVisual_DeletingDestructor_t",
+          "ranges": [
+            {
+              "symbol_names": [
+                "public: virtual void * __ptr64 __cdecl CSpriteVisual::`scalar deleting destructor'(unsigned int) __ptr64",
+                "public: virtual void * __ptr64 __cdecl CSpriteVisual::`vector deleting destructor'(unsigned int) __ptr64"
+              ],
+              "min_inclusive": null,
+              "max_exclusive": null
+            }
+          ]
+        }
+      ],
+      "requirement": "required",
+      "kind": "raw",
+      "notes": "On ARM64 28000.1450 both complete names alias the same primary vtable entry. It restores the sprite vtable, runs sprite cleanup and calls the CVisual destructor before testing the deletion flags in W1. Return the original pointer result in X0. No direct BL/B callers were found. This is not the x64 complete-object destructor ABI."
     },
     {
       "name": "Symbol_CColorBrush_vftable",

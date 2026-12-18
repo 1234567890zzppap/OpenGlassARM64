@@ -78,26 +78,23 @@ namespace OpenGlass::GlassInfra
 	}
 }
 
-namespace OpenGlass::uDWM
-{
 #if defined(_M_ARM64)
-	PRLIST_ENTRY CWindowList::GetWindowListForDesktop(ULONG_PTR desktopID)
+std::span<const uint32_t> GlassInfra::GetArm64FunctionInstructions(const void* symbol) noexcept
+{
+	// The projected symbol supplies the entry. Packed .pdata or full .xdata
+	// bounds the scan in words, including any in-function literal pool.
+	const auto entry = reinterpret_cast<DWORD64>(symbol);
+	DWORD64 imageBase{};
+	const auto function = RtlLookupFunctionEntry(entry, &imageBase, nullptr);
+	if (!function || imageBase + function->BeginAddress != entry)
 	{
-		if (g_versionInfo.build < os::build_w11_21h2) [[unlikely]]
-		{
-			// The desktop-window-list map Layout is only verified from Windows 11 on
-			// ARM64, so older ARM64 builds stay unsupported instead of guessed.
-			return nullptr;
-		}
-		const auto findElement = Symbol_CWindowList_DesktopWindowListMap_FindElement.get();
-		const auto entry = findElement(
-			CWindowList_DesktopWindowListMap.address(this),
-			desktopID
-		);
-		return entry ? CWindowList_DESKTOP_WINDOWLIST_MAP_ENTRY_RList.address(entry) : nullptr;
+		return {};
 	}
-#endif
+	const size_t count = function->Flag ? function->FunctionLength :
+		reinterpret_cast<const IMAGE_ARM64_RUNTIME_FUNCTION_ENTRY_XDATA*>(imageBase + function->UnwindData)->FunctionLength;
+	return { static_cast<const uint32_t*>(symbol), count };
 }
+#endif
 
 HRESULT GlassInfra::MyCD2DContext_DestroyDeviceResources(dwmcore::CD2DContext* This)
 {

@@ -152,7 +152,7 @@
       "id": "CTopLevelWindow::UpdateWindowVisuals",
       "bindings": [
         {
-          "platform": "x64",
+          "platform": null,
           "type": "CTopLevelWindow_UpdateWindowVisuals_t",
           "ranges": [
             {

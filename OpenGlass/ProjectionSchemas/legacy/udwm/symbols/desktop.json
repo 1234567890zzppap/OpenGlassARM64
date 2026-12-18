@@ -135,6 +135,19 @@
                 "public: static bool __cdecl CDesktopManager::IsHighContrastMode(void)"
               ],
               "min_inclusive": {
+                "build": 22000,
+                "revision": 0
+              },
+              "max_exclusive": {
+                "build": 22001,
+                "revision": 0
+              }
+            },
+            {
+              "symbol_names": [
+                "public: static bool __cdecl CDesktopManager::IsHighContrastMode(void)"
+              ],
+              "min_inclusive": {
                 "build": 22621,
                 "revision": 0
               },
@@ -159,7 +172,7 @@
       "requirement": "required",
       "kind": "raw",
       "usage": "code_address",
-      "notes": "On ARM64 22621.608 UpdateWindowVisuals calls this predicate, extracts its low byte and captures a bool; 22621.7517 retains the predicate but inlines the flag read at this site. Distinguish both forms from the separate rectangle-clear decision. 24H2 anchor on both platforms. The 26100 ARM64 uDWM keeps this predicate out of line (RVA 0x194B8 at 26100.1) and UpdateWindowVisuals calls it once, where the 22631 ARM64 build reads the CDesktopManager flag inline instead. The forced-value patch therefore targets the call site on both platforms from 24H2 on."
+      "notes": "On ARM64 22000.194 the unique call in UpdateWindowVisuals gates a separate HasRenderedBorder check. Override only the call result, not the combined condition. On ARM64 22621.608 UpdateWindowVisuals calls this predicate, extracts its low byte and captures a bool; 22621.7517 retains the predicate but inlines the flag read at this site. Distinguish both forms from the separate rectangle-clear decision. 24H2 anchor on both platforms. The 26100 ARM64 uDWM keeps this predicate out of line (RVA 0x194B8 at 26100.1) and UpdateWindowVisuals calls it once, where the 22631 ARM64 build reads the CDesktopManager flag inline instead. The forced-value patch therefore targets the call site on both platforms from 24H2 on."
     },
     {
       "name": "Symbol_CDesktopManager_ReleaseDXGIAdapter",

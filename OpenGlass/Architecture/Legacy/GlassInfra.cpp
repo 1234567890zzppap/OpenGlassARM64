@@ -475,6 +475,7 @@ std::span<const std::uint32_t> GlassInfra::GetArm64FunctionInstructions(const BY
 
 void GlassInfra::Startup()
 {
+#if !defined(_M_ARM64)
 	if (!g_drawGeometryCommandType)
 	{
 		switch (dwmcore::g_versionInfo.build)
@@ -515,34 +516,43 @@ void GlassInfra::Startup()
 			break;
 		}
 	}
+#endif
 #if defined(_M_ARM64)
 	if (!g_drawGeometryCommandType)
 	{
-		// The successful write can follow an out-of-line error return, as in
-		// 26100.1591. Decode the command ID from the store inside DrawGeometry.
+		// Use the symbol's unwind extent: the successful write can follow an
+		// early error return. A command starts with the size, then type and brush.
 		const auto instructions = GetArm64FunctionInstructions(
 			static_cast<const BYTE*>(dwmcore::Symbol_CRenderDataBuilder_DrawGeometry.get())
 		);
-		for (std::uint32_t index = 0; index < instructions.size() && !g_drawGeometryCommandType; index++)
+		UINT commandType{};
+		for (size_t index = 0; index < instructions.size(); ++index)
 		{
-			// stp wT,wT2,[xN,#4]
+			// STP wType,wBrush,[xCommand,#sizeof(UINT)]
 			const auto store = instructions[index];
-			if ((store & 0x3FC00000u) != 0x29000000u || ((store >> 15) & 0x7Fu) != 1u)
+			if ((store & 0xFFFF8000u) != 0x29008000u || (store & 31u) == 31u)
 			{
 				continue;
 			}
-			const auto storedRegister = store & 0x1Fu;
-			for (std::uint32_t back = 1; back <= 4 && back <= index; back++)
+			// Only step over non-writeback STRs to the same command. Neither
+			// the number of intervening stores nor the registers are fixed.
+			for (size_t cursor = index; cursor;)
 			{
-				// movz wT,#imm16
-				const auto load = instructions[index - back];
-				if ((load & 0x7F800000u) == 0x52800000u && (load & 0x1Fu) == storedRegister)
+				const auto word = instructions[--cursor];
+				if ((word & 0xBFC00000u) == 0xB9000000u && (word & 0x3E0u) == (store & 0x3E0u))
 				{
-					g_drawGeometryCommandType = (load >> 5) & 0xFFFFu;
-					break;
+					continue;
 				}
+				// MOVZ wType,#imm16 (unshifted)
+				if ((word & 0xFFE0001Fu) == (0x52800000u | (store & 31u)))
+				{
+					FAIL_FAST_IF_FAILED_MSG(!commandType ? S_OK : E_UNEXPECTED, "Ambiguous DrawGeometry command type");
+					commandType = (word >> 5) & 0xFFFFu;
+				}
+				break;
 			}
 		}
+		g_drawGeometryCommandType = commandType;
 	}
 #else
 	if (!g_drawGeometryCommandType)

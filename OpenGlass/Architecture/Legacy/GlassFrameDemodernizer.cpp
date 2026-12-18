@@ -256,13 +256,27 @@ namespace
 	// conditional branch to the shared path. Forcing the branch to always leave the range
 	// reproduces the x64 outcome; the condition word is read at run time so only its opcode
 	// class has to be recognised.
-	UCHAR g_arm64ForcedHighContrast_ShadowPartTest_Instructions[]
+	const std::uint32_t* FindArm64ShadowPartBranch(std::span<const std::uint32_t> instructions)
 	{
-		// sub w8,w22,#0x12
-		0xC8, 0x4A, 0x00, 0x51,
-		// cmp w8,#3
-		0x1F, 0x0D, 0x00, 0x71
-	};
+		const std::uint32_t* match{};
+		for (size_t i = 2; i < instructions.size(); ++i)
+		{
+			// SUB wDelta,wPart,#18; CMP wDelta,#3; B.HI. Follow the SUB
+			// result into CMP instead of assuming either register allocation.
+			const auto subtract = instructions[i - 2];
+			const auto delta = subtract & 31u;
+			if ((subtract & ~0x3FFu) != 0x51004800u || delta == 31u ||
+				instructions[i - 1] != (0x71000C1Fu | (delta << 5)) ||
+				(instructions[i] & 0xFF00001Fu) != 0x54000008u)
+			{
+				continue;
+			}
+			FAIL_FAST_IF_FAILED_MSG(!match ? S_OK : E_UNEXPECTED, "The shadow-part test is ambiguous");
+			match = &instructions[i];
+		}
+		FAIL_FAST_IF_FAILED_MSG(match ? S_OK : E_NOINTERFACE, "The shadow-part test was not found");
+		return match;
+	}
 	std::vector<HookHelper::InstructionPatch> g_arm64ForcedHighContrastPatches{};
 
 	// From 24H2 the ARM64 uDWM keeps both predicates out of line, exactly like x64:
@@ -347,67 +361,32 @@ namespace
 		}
 	}
 
-	const UCHAR* FindUniqueInstructionSequence(
-		const UCHAR* code,
-		size_t searchLength,
-		const UCHAR* expected,
-		size_t expectedSize,
-		PCSTR description
-	)
-	{
-		const UCHAR* match = nullptr;
-		for (size_t offset = 0; offset + expectedSize <= searchLength; offset += sizeof(std::uint32_t))
-		{
-			if (memcmp(code + offset, expected, expectedSize) != 0)
-			{
-				continue;
-			}
-			FAIL_FAST_IF_FAILED_MSG(
-				match == nullptr ? S_OK : E_UNEXPECTED,
-				"%hs is ambiguous",
-				description
-			);
-			match = code + offset;
-		}
-		FAIL_FAST_IF_FAILED_MSG(match ? S_OK : E_NOINTERFACE, "%hs was not found", description);
-		return match;
-	}
-
 	void PrepareForcedHighContrastPatches()
 	{
 		const auto visuals = static_cast<const UCHAR*>(
 			uDWM::Symbol_CTopLevelWindow_UpdateWindowVisuals_ForcedHighContrast.get()
 		);
 		const auto instructions = GlassInfra::GetArm64FunctionInstructions(visuals);
-		const auto capture = FindArm64HighContrastCapture(instructions);
-		constexpr std::uint32_t nop = 0xD503201Fu;
-		const auto replacement = reinterpret_cast<const UCHAR*>(&nop);
+		// 22000.194 tests IsHighContrastMode() && HasRenderedBorder(...).
+		// Force only the first result; the combined bool must remain conditional.
+		const bool forceCall = uDWM::g_versionInfo.build == os::build_w11_21h2;
+		const auto capture = forceCall ? FindArm64UniqueCallSite(
+			visuals,
+			instructions.size_bytes(),
+			static_cast<const UCHAR*>(uDWM::Symbol_CDesktopManager_IsHighContrastMode.get()),
+			"the forced high-contrast call"
+		) : FindArm64HighContrastCapture(instructions);
+		const std::uint32_t forcedCapture = forceCall ? Arm64MovW0True : 0xD503201Fu; // NOP the capture CBZ
+		const auto replacement = reinterpret_cast<const UCHAR*>(&forcedCapture);
 		g_arm64ForcedHighContrastPatches.emplace_back().Prepare(
 			const_cast<UCHAR*>(capture),
-			std::vector<UCHAR>(capture, capture + sizeof(nop)),
-			std::vector<UCHAR>(replacement, replacement + sizeof(nop))
+			std::vector<UCHAR>(capture, capture + sizeof(forcedCapture)),
+			std::vector<UCHAR>(replacement, replacement + sizeof(forcedCapture))
 		);
 
-		const auto shadowTest = FindUniqueInstructionSequence(
-			visuals,
-			instructions.size_bytes() - sizeof(std::uint32_t),
-			g_arm64ForcedHighContrast_ShadowPartTest_Instructions,
-			sizeof(g_arm64ForcedHighContrast_ShadowPartTest_Instructions),
-			"the forced high-contrast shadow-part test"
-		);
-		const auto shadowTestSize = sizeof(g_arm64ForcedHighContrast_ShadowPartTest_Instructions);
-		UINT branch{};
-		memcpy(&branch, shadowTest + shadowTestSize, sizeof(branch));
-		// Only B.cond leaves the range on "hi". B.cond stores a 19-bit word offset at bits
-		// [23:5] while B stores a 26-bit one at bits [25:0], so the offset has to be
-		// re-encoded rather than copied; the resulting branch must reach the same target.
-		FAIL_FAST_IF_FAILED_MSG(
-			(branch & 0xFF000010u) == 0x54000000u && (branch & 0xFu) == 0x8u
-				? S_OK
-				: E_UNEXPECTED,
-			"the forced high-contrast shadow-part test does not branch with b.hi"
-		);
-		const auto conditionalOffset = static_cast<std::int32_t>((branch >> 5) & 0x7FFFFu);
+		const auto shadowBranch = FindArm64ShadowPartBranch(instructions);
+		// B.cond has a signed 19-bit displacement; B has a signed 26-bit one.
+		const auto conditionalOffset = static_cast<std::int32_t>((*shadowBranch >> 5) & 0x7FFFFu);
 		const auto signedOffset = (conditionalOffset & 0x40000) ? conditionalOffset - 0x80000 : conditionalOffset;
 		const auto forcedBranch = 0x14000000u | (static_cast<std::uint32_t>(signedOffset) & 0x03FFFFFFu);
 		FAIL_FAST_IF_FAILED_MSG(
@@ -417,24 +396,12 @@ namespace
 			"the forced high-contrast shadow-part branch does not keep its target"
 		);
 
-		std::vector<UCHAR> shadowTestExpected(
-			g_arm64ForcedHighContrast_ShadowPartTest_Instructions,
-			g_arm64ForcedHighContrast_ShadowPartTest_Instructions + shadowTestSize
-		);
-		auto shadowTestReplacement = shadowTestExpected;
+		const auto originalBytes = reinterpret_cast<const UCHAR*>(shadowBranch);
 		const auto branchBytes = reinterpret_cast<const UCHAR*>(&forcedBranch);
-		shadowTestReplacement.insert(shadowTestReplacement.end(), branchBytes, branchBytes + sizeof(forcedBranch));
-		shadowTestExpected.insert(
-			shadowTestExpected.end(),
-			shadowTest + shadowTestSize,
-			shadowTest + shadowTestSize + sizeof(branch)
-		);
-
-		auto& shadowPatch = g_arm64ForcedHighContrastPatches.emplace_back();
-		shadowPatch.Prepare(
-			const_cast<UCHAR*>(shadowTest),
-			std::move(shadowTestExpected),
-			std::move(shadowTestReplacement)
+		g_arm64ForcedHighContrastPatches.emplace_back().Prepare(
+			const_cast<UCHAR*>(originalBytes),
+			std::vector<UCHAR>(originalBytes, originalBytes + sizeof(forcedBranch)),
+			std::vector<UCHAR>(branchBytes, branchBytes + sizeof(forcedBranch))
 		);
 	}
 

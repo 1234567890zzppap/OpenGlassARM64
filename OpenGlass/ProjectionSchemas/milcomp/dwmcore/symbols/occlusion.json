@@ -46,6 +46,59 @@
       "notes": "The node-area comparison against the 75,000 px² cutoff is inlined here. Newer builds load the shared cutoff into an XMM register on two mutually exclusive feature paths and reuse it for the final occlusion-state write; GlassIntegrity must zero only these local loads so all three decisions remain consistent without changing the shared constant's other consumers."
     },
     {
+      "name": "Symbol_COcclusionContext_CheckClipAllowsOcclusion",
+      "id": "COcclusionContext::CheckClipAllowsOcclusion",
+      "bindings": [
+        {
+          "platform": "arm64",
+          "type": "BYTE*",
+          "ranges": [
+            {
+              "symbol_names": [
+                "private: long __cdecl COcclusionContext::CheckClipAllowsOcclusion(struct D2D_SIZE_F const * __ptr64,class CGeometry * __ptr64,bool * __ptr64)const __ptr64"
+              ],
+              "min_inclusive": null,
+              "max_exclusive": null
+            }
+          ]
+        }
+      ],
+      "requirement": "required",
+      "kind": "raw",
+      "usage": "code_address",
+      "notes": "ARM64 28000.1450 PreSubgraph skips collection if this clip check fails. After GetShapeData and the empty check, the base AllowsOcclusion vtable path directly calls IsAxisAlignedRectangle; the override path dispatches virtually. Only the base call needs redirection."
+    },
+    {
+      "name": "Symbol_COcclusionContext_VisualCollectionDispatch",
+      "id": "COcclusionContext::VisualCollectionDispatch",
+      "bindings": [
+        {
+          "platform": "arm64",
+          "type": "BYTE*",
+          "ranges": [
+            {
+              "symbol_names": [
+                "public: long __cdecl COcclusionContext::PostSubgraph(class CVisualTree const * __ptr64,bool * __ptr64) __ptr64"
+              ],
+              "min_inclusive": null,
+              "max_exclusive": { "build": 28000, "revision": 1575 }
+            },
+            {
+              "symbol_names": [
+                "private: long __cdecl COcclusionContext::CollectOcclusion(class COcclusionInfo * __ptr64,class CVisual * __ptr64) __ptr64"
+              ],
+              "min_inclusive": { "build": 28000, "revision": 1575 },
+              "max_exclusive": null
+            }
+          ]
+        }
+      ],
+      "requirement": "required",
+      "kind": "raw",
+      "usage": "code_address",
+      "notes": "Code anchor only, never invoked. In the ARM64 samples PostSubgraph owns this guard in 28000.1450 and delegates it to CollectOcclusion in 28000.1575 through 3779. The guard compares the visual vtable entry with CVisual::CollectOcclusion and inlines the base method on equality, bypassing the sprite scope required by AddOcclusionInformation. The unequal path retains the CWindowNode specialization and virtual dispatch, matching the virtual call on x64 28000.1."
+    },
+    {
       "name": "Symbol_COcclusionContext_Compute",
       "id": "COcclusionContext::Compute",
       "bindings": [

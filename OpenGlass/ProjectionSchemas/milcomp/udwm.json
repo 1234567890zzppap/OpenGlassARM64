@@ -45,7 +45,6 @@
     "udwm/layouts/CVisual.json",
     "udwm/layouts/CVisualProxy.json",
     "udwm/layouts/CWindowData.json",
-    "udwm/layouts/CWindowList.json",
     "udwm/layouts/IText.json",
     "udwm/layouts/LivePreview.json",
     "udwm/layouts/CPrimitive.json"

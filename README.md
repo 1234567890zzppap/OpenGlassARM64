@@ -1,20 +1,29 @@
 ![header](assets/banner.png)
 
-# Experience the native Aero Glass interface on Windows 10+
+# OpenGlass ARM64
 
-> **ARM64 status:** verified on Windows 11 23H2 (22631) and in progress on 24H2
-> (26100). The 24H2 ARM64 port is built against the exact 26100 uDWM/dwmcore images
-> with their paired public PDBs; see the projection source contract for which 24H2
-> targets are already carried on ARM64 and which stay x64-only until they have an
-> audited AAPCS64 detour contract. Do not install it on an ARM64 machine you cannot
-> recover locally.
+This fork of [OpenGlass](https://github.com/ALTaleX531/OpenGlass) adds native ARM64 builds for Windows 11 and retains the x64 build. [Download CI builds](https://github.com/1234567890zzppap/OpenGlassARM64/actions/workflows/build.yml) or [build from source](#building).
 
 OpenGlass restores the full glass effect to window frames, with control over blur, reflections, colorization, caption rendering, and theme integration.
 
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ALTaleX531/OpenGlass)
-[![CI](https://github.com/ALTaleX531/OpenGlass/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/ALTaleX531/OpenGlass/actions/workflows/build.yml)
+[![CI](https://github.com/1234567890zzppap/OpenGlassARM64/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/1234567890zzppap/OpenGlassARM64/actions/workflows/build.yml)
 
-## Supported Windows versions
+## Windows 11 on ARM64
+
+| Build | Backend | Status |
+| --- | --- | --- |
+| 22000 (21H2) | Legacy | Experimental. Includes startup and caption-button fixes for 22000.194. |
+| 22621 / 22631 (22H2 / 23H2) | Legacy | 23H2 tested on hardware. Includes a fix for input freezes with the virtual touchpad. |
+| 26100 (24H2) | Legacy | Includes rendering fixes and a startup fix for 26100.1742. |
+| 28000 (26H1) | MILComp | Experimental. Window-drag trails were fixed and verified on 28000.1450. The rapid window-switch crash fix was verified by offline replay and still needs hardware testing. |
+
+For build 28000, we checked 18 `uDWM.dll` and 20 `dwmcore.dll` images with matching public symbols, spanning revisions 1450–3779. These checks cover selected revisions, not every Windows update or GPU. See [how platform-specific symbols and layouts are selected](OpenGlass/ProjectionSchemas/README.md).
+
+> [!WARNING]
+> Test only on a machine you can recover locally. OpenGlass runs inside Desktop Window Manager. Keep a way to disable the service if Windows cannot start the desktop normally.
+
+## Upstream x64 compatibility
 
 | Windows version (OS build) | Status |
 | --- | --- |
@@ -28,7 +37,11 @@ OpenGlass supports only the listed x64 General Availability releases, with exper
 
 ## Quick start
 
-1. Download `OpenGlassSetup.Signed.exe` from [Releases](https://github.com/ALTaleX531/OpenGlass/releases).
+**ARM64:** Open a successful [Actions run](https://github.com/1234567890zzppap/OpenGlassARM64/actions/workflows/build.yml?query=branch%3Amain) and download the ARM64 artifact. It contains unsigned native binaries and matching debug symbols, **not an installer**. Keep the symbols with the build for crash analysis. The upstream x64 installer is not an ARM64 package.
+
+**x64:**
+
+1. Download `OpenGlassSetup.Signed.exe` from [upstream Releases](https://github.com/ALTaleX531/OpenGlass/releases).
 2. Run the installer, then open the configuration window from the Start menu shortcut **Configure OpenGlass** (or check **Launch OpenGlass GUI** on the installation finish page). It requests administrator rights.
 3. Adjust the appearance. Settings are written immediately. **Save** accepts the changes, while **Revert** or closing the GUI undoes pending changes.
 
@@ -45,9 +58,9 @@ The theme extension connects Windows theme application and the classic color pan
 
 ## Reporting issues
 
-Include your full four-part OpenGlass version, exact Windows build, and reproduction steps when filing a [bug report](https://github.com/ALTaleX531/OpenGlass/issues/new?template=bug-report.yml). Reports for versions older than the current CI build are closed with a request to retest using the [current CI installer](https://github.com/ALTaleX531/OpenGlass/actions/workflows/build.yml?query=branch%3Amain). If the version is missing or malformed, the workflow asks for the full version. If the reported version is higher than CI, the workflow asks you to verify the installed version and say whether you used a modified build or changed the version number.
+Report issues with this fork [here](https://github.com/1234567890zzppap/OpenGlassARM64/issues). Include your CPU architecture, exact Windows build and revision, four-part OpenGlass version, CI run or commit, GPU, and reproduction steps. Mention any custom themes or other desktop modifications.
 
-For a DWM crash, choose **DWM crash** in the report form and describe how to reproduce it or when it occurs. List the other Windows customization tools, custom themes, and enabled mods you use. If you can share a dump, compress it, upload it to Google Drive or a similar service, and paste a share link. Current-version reports get the `needs info` label if reproduction details or the dump link are missing. See the [dump collection guide](https://github.com/ALTaleX531/OpenGlass/wiki/Troubleshooting-and-crash-dumps#collecting-a-crash-dump).
+For DWM crashes, keep the matching DLL and PDB. See the [dump collection guide](https://github.com/ALTaleX531/OpenGlass/wiki/Troubleshooting-and-crash-dumps#collecting-a-crash-dump). Memory dumps can contain sensitive data; do not post them publicly.
 
 For opaque glass, start with the configuration window's **Diagnostics** tab and the [troubleshooting guide](https://github.com/ALTaleX531/OpenGlass/wiki/Troubleshooting-and-crash-dumps).
 
@@ -55,8 +68,15 @@ For opaque glass, start with the configuration window's **Diagnostics** tab and 
 
 For build prerequisites, dependencies, and CI caching details, see [Building OpenGlass](https://github.com/ALTaleX531/OpenGlass/wiki/Building-OpenGlass), [Python setup](tools/README.md#dependencies), and [Windows dependency reuse](.github/actions/prepare-build/README.md).
 
+Use a Visual Studio Developer PowerShell with the v145 C++ toolset, Windows SDK, Python 3.11+ and vcpkg integration. Install the ARM64 build tools for the native ARM64 target. Choose the command for your target after installing the Python dependencies:
+
 ```powershell
 python -m pip install -r requirements.txt
+
+# Native ARM64 binaries: Build\ARM64\Release\{common,legacy,milcomp}
+msbuild OpenGlass.slnx /m /restore /p:RestorePackagesConfig=true /p:Configuration=Release /p:Platform=ARM64 /p:OpenGlassInstallerEnabled=false
+
+# x64
 msbuild OpenGlass.slnx /m /restore /p:RestorePackagesConfig=true /p:Configuration=Release /p:Platform=x64
 ```
 

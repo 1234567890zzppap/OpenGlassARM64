@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Shared.hpp"
+#include "GlassInfra.hpp"
 #include "GlassFrameDemodernizer.hpp"
 #include "DetourChains.hpp"
 
@@ -28,6 +29,34 @@ namespace OpenGlass::GlassFrameDemodernizer
 	DetourChains::TopLevelWindowUpdateNCAreaBackgroundDemodernizerNode g_CTopLevelWindow_UpdateNCAreaBackground_Org{};
 	Projection::CustomDispatchDetour<uDWM::Symbol_SetMargin, &MySetMargin> g_SetMargin_Org{};
 
+#if defined(_M_ARM64)
+	const uint32_t* FindFramePredicateCall(std::span<const uint32_t> words, uintptr_t target, bool branchOnTrue)
+	{
+		const uint32_t* match{};
+		for (size_t i = 0; i + 1 < words.size(); ++i)
+		{
+			const auto call = words[i];
+			if ((call >> 26) != 0x25u) // BL imm26
+			{
+				continue;
+			}
+			const auto delta = static_cast<int32_t>(call << 6) >> 4;
+			if (reinterpret_cast<uintptr_t>(&words[i]) + delta != target)
+			{
+				continue;
+			}
+			// 28000.1450 tests bit zero of the bool result with TBZ/TBNZ.
+			const auto test = words[i + 1] & 0xFFF8001Fu;
+			FAIL_FAST_IF_FAILED_MSG(
+				!match && test == (branchOnTrue ? 0x37000000u : 0x36000000u) ? S_OK : E_UNEXPECTED,
+				"Unexpected or ambiguous frame predicate call"
+			);
+			match = &words[i];
+		}
+		FAIL_FAST_IF_FAILED_MSG(match ? S_OK : E_NOINTERFACE, "Missing frame predicate call");
+		return match;
+	}
+#else
 	UCHAR g_callCDesktopManager_IsHighContrastMode_Instructions[]
 	{
 		// call ???
@@ -63,6 +92,7 @@ namespace OpenGlass::GlassFrameDemodernizer
 	};
 	std::unordered_map<UCHAR*, std::vector<UCHAR>> g_instructionsToReplace{};
 	std::unordered_map<UCHAR*, std::vector<UCHAR>> g_instructionsBackup{};
+#endif
 	std::vector<HookHelper::InstructionPatch> g_instructionPatches{};
 	bool g_systemBackdrop{ false };
 }
@@ -202,13 +232,24 @@ void GlassFrameDemodernizer::Update(GlassEngine::UpdateType type)
 void GlassFrameDemodernizer::Startup()
 {
 #if defined(_M_ARM64)
-	// This feature forces inlined uDWM decisions by rewriting x64 instruction bytes that it
-	// finds by scanning CTopLevelWindow::UpdateWindowVisuals, and it anchors on
-	// CTopLevelWindow::IsShadowNCAreaPart, which ARM64 uDWM does not export. No ARM64 DWM
-	// binary for the build 28000+ MILComp architecture has been audited, and an incomplete
-	// patch set previously terminated dwm.exe through FailFast, so the whole feature stays
-	// off on ARM64 until such a binary can be verified.
-	return;
+	const auto words = GlassInfra::GetArm64FunctionInstructions(
+		reinterpret_cast<const void*>(uDWM::Symbol_CTopLevelWindow_UpdateWindowVisuals.get())
+	);
+	g_instructionPatches.clear();
+	g_instructionPatches.reserve(2);
+	const auto prepare = [words](uintptr_t target, bool branchOnTrue, uint32_t replacement)
+	{
+		const auto site = FindFramePredicateCall(words, target, branchOnTrue);
+		const auto original = reinterpret_cast<UCHAR*>(const_cast<uint32_t*>(site));
+		const auto bytes = reinterpret_cast<const UCHAR*>(&replacement);
+		g_instructionPatches.emplace_back().Prepare(
+			original,
+			std::vector<UCHAR>(original, original + sizeof(*site)),
+			std::vector<UCHAR>(bytes, bytes + sizeof(replacement))
+		);
+	};
+	prepare(reinterpret_cast<uintptr_t>(uDWM::Symbol_CDesktopManager_IsHighContrastMode.get()), false, 0x52800020u); // MOV W0,#1
+	prepare(reinterpret_cast<uintptr_t>(uDWM::Symbol_CTopLevelWindow_IsShadowNCAreaPart.get()), true, 0x52800000u); // MOV W0,#0
 #else
 
 	auto CTopLevelWindow_UpdateWindowVisuals_Instructions =
@@ -310,6 +351,7 @@ void GlassFrameDemodernizer::Startup()
 			instructions
 		);
 	}
+#endif
 	for (auto& patch : g_instructionPatches)
 	{
 		HookHelper::GetCurrentHookTransaction().Apply(patch);
@@ -323,15 +365,10 @@ void GlassFrameDemodernizer::Startup()
 			{ &g_SetMargin_Org },
 		}
 	);
-#endif
 }
 
 void GlassFrameDemodernizer::Shutdown()
 {
-#if defined(_M_ARM64)
-	// Startup installs nothing on ARM64, so there is nothing to remove.
-	return;
-#else
 	HookHelper::ApplyInlineHooks(
 		std::initializer_list<HookHelper::DetourInfo>
 		{
@@ -345,12 +382,13 @@ void GlassFrameDemodernizer::Shutdown()
 	{
 		HookHelper::GetCurrentHookTransaction().Apply(patch);
 	}
-#endif
 }
 
 void GlassFrameDemodernizer::Cleanup()
 {
+#if !defined(_M_ARM64)
 	g_instructionsBackup.clear();
 	g_instructionsToReplace.clear();
+#endif
 	g_instructionPatches.clear();
 }
